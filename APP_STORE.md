@@ -39,3 +39,10 @@ What's new in 1.3:
 
 > Now on iPad, full screen: a large meter display with statistics, trend and keys arranged for the iPad in portrait and
 > landscape, and a scope that fills the screen. On iPhone nothing changes.
+
+What's new in 1.3.2:
+
+> Updates report what really happened when an answer goes missing: a first bootloader install that stalls stops with
+> that error at once, and an update whose last answer is lost while the meter restarts is judged by what the meter
+> reports afterwards instead of being shown as failed. Firmware and bootloader files are downloaded fresh for every
+> update and fully checked. Every recorded row is written to the file at once.

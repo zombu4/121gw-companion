@@ -15,7 +15,6 @@ final class Recorder {
     private var pending = ""
     private var placer: NotePlacer?                // voice notes: rows wait here for their phrases
     private var trigger = LogTrigger()             // which readings get a row
-    private var flushedAt = Date.distantPast
     private(set) var notes = 0
 
     static var folder: URL {
@@ -41,7 +40,6 @@ final class Recorder {
         start = now
         pending = ""
         self.trigger = trigger
-        flushedAt = now
         placer = withNotes ? NotePlacer() : nil
         notes = 0
         return u
@@ -57,8 +55,9 @@ final class Recorder {
         } else {
             pending += Session.csvRow(r, format: format)
         }
-        // a sparse trigger would keep a row in memory for minutes: write at least once a second
-        if rows % 50 == 0 || (!pending.isEmpty && Date().timeIntervalSince(flushedAt) >= 1) { flush() }
+        // every row goes to the file at once: a crash or the system ending the app loses no row (with the earlier
+        // 50 rows / 1 s rule an accepted row could wait in memory until the next accepted one, minutes with a sparse trigger)
+        flush()
     }
 
     /// A voice note; it is written with its row (or alone, when it came too late for it).
@@ -66,6 +65,7 @@ final class Recorder {
         guard handle != nil, let placer else { return }
         notes += 1
         write(placer.add(p))
+        flush()
     }
 
     private func write(_ out: [NoteRow]) {
@@ -87,9 +87,14 @@ final class Recorder {
 
     private func flush() {
         guard let h = handle, !pending.isEmpty else { return }
-        try? h.write(contentsOf: Data(pending.utf8))
+        // a failed write (storage full) keeps the rows in memory, tried again at the next row; the file is cut back to
+        // where the write began, so a part written before the failure is not written twice
+        let at = try? h.offset()
+        guard (try? h.write(contentsOf: Data(pending.utf8))) != nil else {
+            if let at { try? h.truncate(atOffset: at) }
+            return
+        }
         pending = ""
-        flushedAt = Date()
     }
 
     struct File: Identifiable {

@@ -9,19 +9,28 @@ final class FakeReceiver {
     var data: [UInt8] = []
     var start: [UInt8]?
     let boot: Bool
+    /// END sends after which the link fails (the meter restarted); nil: never.
+    let failEndAfter: Int?
+    var ends = 0
 
-    init(lose: [String: Int] = [:], damage: [String: Int] = [:], boot: Bool = false) {
-        self.lose = lose; self.damage = damage; self.boot = boot
+    struct LinkDown: Error, LocalizedError { var errorDescription: String? { "not connected" } }
+
+    init(lose: [String: Int] = [:], damage: [String: Int] = [:], boot: Bool = false, failEndAfter: Int? = nil) {
+        self.lose = lose; self.damage = damage; self.boot = boot; self.failEndAfter = failEndAfter
         var me: FakeReceiver?
-        sender = Sender { pkt in me!.receive(pkt) }
+        sender = Sender { pkt in try me!.receive(pkt) }
         me = self
         sender.timeoutData = 0.2; sender.timeoutEnd = 0.2; sender.timeoutStart = 0.2
     }
 
     func answer(_ seq: Int, _ status: Int, _ next: Int) { sender.answers.put(Transfer.Answer(seq: seq, status: status, next: next)) }
 
-    func receive(_ pkt: [UInt8]) {
+    func receive(_ pkt: [UInt8]) throws {
         let type = pkt[2], seq = Int(pkt[3]) | Int(pkt[4]) << 8, n = Int(pkt[5])
+        if type == Transfer.tEnd {
+            ends += 1
+            if let f = failEndAfter, ends > f { throw LinkDown() }
+        }
         let key = "\(type)/\(seq)"
         if let d = damage[key], d > 0 { damage[key] = d - 1; answer(seq, 1, expected); return }
         var lost = false
@@ -43,6 +52,53 @@ final class FakeReceiver {
 final class TransferTests: XCTestCase {
     let image: [UInt8] = Array([[UInt8]](repeating: Array(0...255), count: 10).joined())
     var n: Int { (image.count + Transfer.maxPayload - 1) / Transfer.maxPayload }
+
+    // A missing END answer carries noEndAnswer (the caller leaves it to the meter's report after its restart); a missing
+    // answer to any other packet does not (critique C2 / C3, 2026-12-08).
+    func testEndUnansweredPageLd() async {
+        let m = FakeReceiver(lose: ["3/\(n)": 99])
+        do { _ = try await m.sender.run(image); XCTFail("no error") } catch let e as TransferError {
+            XCTAssertTrue(e.noEndAnswer)
+            XCTAssertTrue(e.message.contains("no answer to packet \(n)"))
+            XCTAssertTrue(e.message.contains("Ld-bt"))
+        } catch { XCTFail("\(error)") }
+    }
+
+    func testEndUnansweredBootloaderHasNoPageHint() async {
+        let m = FakeReceiver(lose: ["3/\(n)": 99], boot: true)
+        do { try await m.sender.runBoot(image); XCTFail("no error") } catch let e as TransferError {
+            XCTAssertTrue(e.noEndAnswer)
+            XCTAssertFalse(e.message.contains("Ld-bt"))
+        } catch { XCTFail("\(error)") }
+    }
+
+    func testDataOrStartUnansweredIsNotNoEndAnswer() async {
+        for key in ["1/0", "2/5"] {
+            let m = FakeReceiver(lose: [key: 99])
+            do { _ = try await m.sender.run(image); XCTFail("no error") } catch let e as TransferError {
+                XCTAssertFalse(e.noEndAnswer, key)
+            } catch { XCTFail("\(error)") }
+        }
+    }
+
+    func testLinkFailsAfterEndWentOut() async {
+        for boot in [false, true] {
+            let m = FakeReceiver(lose: ["3/\(n)": 99], boot: boot, failEndAfter: 1)
+            do {
+                if boot { try await m.sender.runBoot(image) } else { _ = try await m.sender.run(image) }
+                XCTFail("no error")
+            } catch let e as TransferError {
+                XCTAssertTrue(e.noEndAnswer)
+                XCTAssertTrue(e.message.contains("then the link failed (not connected)"), e.message)
+            } catch { XCTFail("\(error)") }
+        }
+    }
+
+    func testLinkFailsAtTheFirstEndSend() async {
+        let m = FakeReceiver(failEndAfter: 0)
+        do { _ = try await m.sender.run(image); XCTFail("no error") } catch is FakeReceiver.LinkDown {
+        } catch { XCTFail("\(error)") }
+    }
 
     func testCleanTransfer() async throws {
         let m = FakeReceiver()

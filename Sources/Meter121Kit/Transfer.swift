@@ -96,7 +96,11 @@ public enum Transfer {
 
 public struct TransferError: LocalizedError, Equatable {
     public let message: String
-    public init(_ m: String) { message = m }
+    /// END went out but no answer came back: its retries were used up, or the link failed while it was sent again (the
+    /// meter restarts half a second after it answers END, and the restart drops the link).  Whether END was accepted is
+    /// then decided by what the meter reports after its restart.
+    public let noEndAnswer: Bool
+    public init(_ m: String, noEndAnswer: Bool = false) { message = m; self.noEndAnswer = noEndAnswer }
     public var errorDescription: String? { message }
 }
 
@@ -186,12 +190,28 @@ public final class Sender: @unchecked Sendable {
     public var timeoutEnd = Transfer.timeoutEnd
     public var timeoutStart = Transfer.timeoutStart
 
+    /// Added to "no answer": the page Ld must stay shown.  runBoot clears it (the bootloader shows -IAP-).
+    private let _hint = Locked(" (is \"Ld-bt\" still shown on the meter?)")
+
     public init(send: @escaping Send) { self.send = send }
 
-    func ask(_ pkt: [UInt8], _ seq: Int, timeout: Double) async throws -> (Int, Int) {
+    /// Send `pkt` until the answer with `seq` comes, `Transfer.retries` times at most.  `isEnd`: the packet is END, whose
+    /// missing answer throws a TransferError with noEndAnswer; a send that fails after END went out once is the meter's
+    /// restart (the link drops with it) and throws that at once.  Every other missing answer throws a plain TransferError.
+    func ask(_ pkt: [UInt8], _ seq: Int, timeout: Double, isEnd: Bool = false) async throws -> (Int, Int) {
+        var sentOnce = false
         for _ in 0..<Transfer.retries {
             answers.clear()
-            try await send(pkt)
+            do {
+                try await send(pkt)
+            } catch {
+                if isEnd && sentOnce {
+                    throw TransferError("no answer to packet \(seq), then the link failed (\(error.localizedDescription))",
+                                        noEndAnswer: true)
+                }
+                throw error
+            }
+            sentOnce = true
             stats.sends += 1
             let sent = Date()
             let end = sent.addingTimeInterval(timeout)
@@ -218,7 +238,7 @@ public final class Sender: @unchecked Sendable {
                 stats.waited += timeout
             }
         }
-        throw TransferError("no answer to packet \(seq) (is \"Ld-bt\" still shown on the meter?)")
+        throw TransferError("no answer to packet \(seq)\(_hint.value)", noEndAnswer: isEnd)
     }
 
     /// True when the meter answers a status request, i.e. it shows the page Ld.
@@ -274,7 +294,7 @@ public final class Sender: @unchecked Sendable {
             done = min(total, n * Transfer.maxPayload)
         }
         let info: Int
-        (status, info) = try await ask(Transfer.packet(Transfer.tEnd, pkts.count), pkts.count, timeout: timeoutEnd)
+        (status, info) = try await ask(Transfer.packet(Transfer.tEnd, pkts.count), pkts.count, timeout: timeoutEnd, isEnd: true)
         if status == 0x14 || status == 0x15 {
             throw TransferError("\(Transfer.statusText[status]!): the card holds the old EEVBlog.bin untouched or none at all; "
                                 + "do not use the update keys, send the file again")
@@ -296,6 +316,7 @@ public final class Sender: @unchecked Sendable {
     /// times as TCP's does (RFC 6298), Karn's rule for packets sent again.
     public func runBoot(_ data: [UInt8], kind: UInt8 = Transfer.kindFirmware, version: Int? = nil,
                         deflate: Transfer.Deflate? = nil) async throws {
+        _hint.value = ""                          // the bootloader shows -IAP-: there is no page to keep shown
         let packed = deflate != nil
         let stream = packed ? Transfer.packStream(data, deflate: deflate) : data
         let pkts = Transfer.dataPackets(stream)
@@ -367,7 +388,7 @@ public final class Sender: @unchecked Sendable {
             }
             if stalled { try? await Task.sleep(nanoseconds: 300_000_000) }
         }
-        let (endStatus, _) = try await ask(Transfer.packet(Transfer.tEnd, pkts.count), pkts.count, timeout: timeoutStart)
+        let (endStatus, _) = try await ask(Transfer.packet(Transfer.tEnd, pkts.count), pkts.count, timeout: timeoutStart, isEnd: true)
         if endStatus != 0 { throw TransferError("END: \(Transfer.text(Transfer.bootStatusText, endStatus))") }
     }
 }
