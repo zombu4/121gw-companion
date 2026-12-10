@@ -46,3 +46,9 @@ What's new in 1.3.2:
 > that error at once, and an update whose last answer is lost while the meter restarts is judged by what the meter
 > reports afterwards instead of being shown as failed. Firmware and bootloader files are downloaded fresh for every
 > update and fully checked. Every recorded row is written to the file at once.
+
+What's new in 1.3.3:
+
+> SD card downloads get through when the phone's Bluetooth loses parts of the meter's answers (meters with the old
+> Bluetooth module): card data now comes in small pieces that shrink after a lost one and grow again after good ones,
+> and each request waits only as long as its own answer takes.

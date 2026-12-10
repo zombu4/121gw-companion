@@ -95,13 +95,23 @@ final class CardTests: XCTestCase {
         let m = fake()
         m.loseChunks = [3: 2]
         m.damageChunk = [5: 1]
-        m.client.minTimeout = 0
+        m.client.blockTime = 0
         let card = Card(client: m.client)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = try await card.download("LOG0001.CSV", to: dir, size: 20000)
         XCTAssertEqual(try [UInt8](Data(contentsOf: url)), m.files["LOG0001.CSV"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + ".part"))
+    }
+
+    /// GitHub issue 49: with link 2 on, each request waits for the blocks of its own largest answer.
+    func testLink2WaitSizedToTheAnswer() {
+        let m = fake()
+        XCTAssertEqual(m.client.l2Wait(), 0)                                      // link 2 off
+        m.client.blockTime = 0.08
+        XCTAssertEqual(m.client.l2Wait(), 2.0 * 17 * 0.08 + 1.0, accuracy: 1e-9)  // 243 bytes: 17 blocks
+        XCTAssertEqual(m.client.l2Wait(CardProtocol.answerHead + 16), 2.0 * 2 * 0.08 + 1.0, accuracy: 1e-9)
+        XCTAssertEqual(m.client.l2Wait(CardProtocol.answerHead + 128), 2.0 * 10 * 0.08 + 1.0, accuracy: 1e-9)
     }
 
     func testCarefulModeSmallPieces() async throws {

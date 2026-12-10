@@ -24,6 +24,8 @@ public enum CardProtocol {
     ]
     static let cardStep = [1: "open", 2: "seek", 3: "read", 4: "delete", 5: "getfree / close", 6: "format"]
     public static let chunk = Transfer.maxPayload            // 232
+    public static let answerHead = 11                        // B5 5B 82 seq(2) len(1) status(1) field(2) .. crc16(2)
+    public static let answerMax = answerHead + chunk         // 243: the largest answer (bftsd.s: 8 + 3 + 232)
     public static let window = 8192
     public static let windowZ = 4096
     public static let listEnd = 0x8000
@@ -182,17 +184,26 @@ public final class CardClient: @unchecked Sendable {
     var seq = 0
     private let _cancelled = Locked(false)
     public var cancelled: Bool { get { _cancelled.value } set { _cancelled.value = newValue } }   // set by the page
-    public var minTimeout = 0.0              // link 2: the time a whole answer takes at the block pace
+    public var blockTime = 0.0               // link 2: seconds of one block at the pace; 0 without link 2
 
     public init(send: @escaping Sender.Send, answers: AnswerQueue<[UInt8]>) {
         self.send = send
         self.answers = answers
     }
 
-    /// (status, field, data) of the answer; CardError after `retries` sends without one.
-    public func request(_ type: UInt8, _ payload: [UInt8] = [], timeout: Double? = nil, retries: Int = CardClient.retries)
-        async throws -> (Int, Int, [UInt8]) {
-        let t = max(timeout ?? Self.timeouts[type] ?? 10, minTimeout)
+    /// Seconds a request waits at least with link 2 on for an answer of at most `answer` bytes: twice its TEXT blocks
+    /// (15 bytes each) at the block pace, plus a second; 0 without link 2.
+    public func l2Wait(_ answer: Int = CardProtocol.answerMax) -> Double {
+        guard blockTime > 0 else { return 0 }
+        let blocks = (answer + Link2Block.textMax - 1) / Link2Block.textMax
+        return 2.0 * Double(blocks) * blockTime + 1.0
+    }
+
+    /// (status, field, data) of the answer; CardError after `retries` sends without one.  `answer`: the most bytes the
+    /// answer can have (GitHub issue 49: a small piece waits for its own blocks with link 2 on, not the largest answer's).
+    public func request(_ type: UInt8, _ payload: [UInt8] = [], timeout: Double? = nil, retries: Int = CardClient.retries,
+                        answer: Int = CardProtocol.answerMax) async throws -> (Int, Int, [UInt8]) {
+        let t = max(timeout ?? Self.timeouts[type] ?? 10, l2Wait(answer))
         seq = (seq + 1) & 0xFFFF
         let mySeq = seq
         let pkt = Transfer.packet(type, mySeq, payload)
@@ -394,7 +405,8 @@ public final class Card {
                 let t0 = Date()
                 var status: Int?, field = 0, d: [UInt8] = []
                 do {
-                    let r = try await c.request(CardProtocol.tChunk, CardProtocol.chunkRequest(idx, size: sz), timeout: carefulWait(), retries: 1)
+                    let r = try await c.request(CardProtocol.tChunk, CardProtocol.chunkRequest(idx, size: sz), timeout: carefulWait(), retries: 1,
+                                                answer: CardProtocol.answerHead + sz)
                     (status, field, d) = (r.0, r.1, r.2)
                 } catch {
                     if c.cancelled { throw error }

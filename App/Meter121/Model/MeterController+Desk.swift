@@ -28,23 +28,18 @@ struct DiagState {
 }
 
 extension MeterController {
-    static let l2AnswerMax = 243                     // bytes of the largest page Ld answer (8 + 3 + 232)
-    static let packedMinVersion = Version(1, 3, 2)
 
     static var cardFolder: URL { Recorder.folder.appendingPathComponent("card", isDirectory: true) }
 
-    /// Seconds a card or settings request waits at least with link 2 on.
-    var l2AnswerWait: Double {
+    /// Seconds of one link-2 block at the current pace, 0 without link 2 (CardClient.l2Wait sizes each wait from it).
+    var l2BlockTime: Double {
         guard l2c.on else { return 0 }
-        let blocks = (Self.l2AnswerMax + Link2Block.textMax - 1) / Link2Block.textMax
-        return 2.0 * Double(blocks) * Double(Self.paceTicks[l2c.pace]) * Link2Block.tick + 1.0
+        return Double(Self.paceTicks[l2c.pace]) * Link2Block.tick
     }
 
-    /// Card and settings answers in small pieces: an old BLE112 link without link 2 blocks on page Ld.
-    var smallPieces: Bool {
-        let ldBlocks = l2c.on && (versionNumber.map { $0 >= Self.packedMinVersion } ?? false)
-        return carefulWanted && !ldBlocks
-    }
+    /// Card answers in small, adaptive pieces on every old BLE112 link, link 2 on or off: link 2 repairs damaged bytes
+    /// inside a block, but a block the phone's Bluetooth loses takes the whole answer with it (GitHub issue 49).
+    var smallPieces: Bool { carefulWanted }
 
     /// READZ for card reads: true from F-1.32; nil while the version is not known (asked once); false otherwise.
     var packedCard: Bool? {
@@ -55,7 +50,7 @@ extension MeterController {
 
     func cardClient() -> CardClient {
         let c = CardClient(send: { [link] in try await link.send($0) }, answers: extAnswers)
-        c.minTimeout = l2AnswerWait
+        c.blockTime = l2BlockTime
         return c
     }
 

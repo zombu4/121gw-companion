@@ -201,7 +201,8 @@ public final class SettingsClient {
             for _ in 0..<MeterSettings.getRetries {
                 do {
                     answer = try await c.request(MeterSettings.tGet, [UInt8(start), UInt8(most)] + (userCont ? [1] : []),
-                                                 timeout: MeterSettings.getPageWait, retries: 1)
+                                                 timeout: MeterSettings.getPageWait, retries: 1,
+                                                 answer: CardProtocol.answerHead + most * (userCont ? 4 : 3))
                     break
                 } catch {
                     if c.cancelled { throw error }
