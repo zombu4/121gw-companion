@@ -52,3 +52,13 @@ What's new in 1.3.3:
 > SD card downloads get through when the phone's Bluetooth loses parts of the meter's answers (meters with the old
 > Bluetooth module): card data now comes in small pieces that shrink after a lost one and grow again after good ones,
 > and each request waits only as long as its own answer takes.
+
+What's new in 1.3.4:
+
+> No more walking the meter to page Ld by hand: with firmware F-1.33 or newer the app shows page Ld itself for each
+> SD card operation and afterwards the page the meter showed before; the meter settings are read and changed on any
+> screen. On meters with the old Bluetooth module a card piece that lost part of its answer is asked for again as
+> soon as the meter goes quiet, instead of after the full wait. The link-2 request is no longer sent twice (firmware
+> F-1.31 to F-1.40 then went silent), and the app frees a meter that is stuck this way. A bootloader file of your own
+> is installed only with its version; B-0.00 is refused. The diagnosis names the card read stalls of firmware F-1.39
+> and F-1.40.
