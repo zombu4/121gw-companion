@@ -85,14 +85,44 @@ final class MeterLink: NSObject, ObservableObject {
     private(set) var deviceID: UUID?
     private(set) var lastWrite = Date.distantPast
     private(set) var rxBytes = 0
+    /// Status frames of this connection that came plain (not in link 2 blocks): the meter's link 2 is off while they
+    /// come (MeterController.link2Request, P7).
+    private(set) var plainStatus = 0
     var stats = LinkStatistics()
 
     private(set) var reassembler = Reassembler()
     private(set) var link2 = Link2Decoder()
-    /// True once the controller asked for link 2: only then do the bytes pass the decoder.
-    var link2Expected = false
+    /// True while the bytes pass the decoder: at every connection (the meter keeps link 2 over a Bluetooth disconnect,
+    /// firmware IMP-62) until the controller sees a plain answer to the version question, and again once it switches
+    /// link 2 on.
+    var link2Expected = false {
+        didSet {
+            l2Snapshot.update { $0.expected = link2Expected }
+            if link2Expected != oldValue {                  // E1h: a switch ends a partial-block watch
+                l2Part?.cancel()
+                l2Part = nil
+                link2.clearPartStale()
+            }
+        }
+    }
     private var l2Idle: Task<Void, Never>?
+    private var l2Part: Task<Void, Never>?                  // E1h: marks a partial block stale after Link2Block.quiet
     private var lastNotification: Date?
+    /// E1h: what the card client (off the main actor) reads: decoder in, damaged blocks (lost + partial), last
+    /// notification on monoNow().
+    nonisolated let l2Snapshot = Locked((expected: false, damaged: 0, lastRx: 0.0))
+
+    /// E1h: (damaged link 2 blocks so far, last notification time) for CardClient.damage; 0 damaged while the decoder
+    /// is out (the bytes come plain, nothing is counted).
+    nonisolated func l2Damage() -> (Int, Double) {
+        let s = l2Snapshot.value
+        return (s.expected ? s.damaged : 0, s.lastRx)
+    }
+
+    private func l2SnapshotCount() {
+        let st = link2.stats
+        l2Snapshot.update { $0.damaged = st.lost + st.partial }
+    }
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -248,6 +278,9 @@ final class MeterLink: NSObject, ObservableObject {
     private func received(_ chunk: [UInt8], at t: Date) {
         stats.notifications += 1
         let n = chunk.count
+        l2Snapshot.update { $0.lastRx = monoNow() }        // first (E1h): before the decoder can count a loss
+        l2Part?.cancel()
+        l2Part = nil
         stats.sizes[n <= 20 ? 0 : n <= 64 ? 1 : n <= 244 ? 2 : 3] += 1
         if let last = lastNotification {
             stats.gaps.append(t.timeIntervalSince(last))
@@ -262,6 +295,7 @@ final class MeterLink: NSObject, ObservableObject {
             return
         }
         let (plain, readings) = link2.feed(chunk)
+        l2SnapshotCount()
         for (frame, age) in readings { onFrame?(Frame(.status, frame), t.addingTimeInterval(-age)) }
         deliver(plain, t)
         if !link2.locked && !link2.buffer.isEmpty {
@@ -270,12 +304,23 @@ final class MeterLink: NSObject, ObservableObject {
                 guard let self, ObjectIdentifier(self.link2) == id else { return }
                 self.deliver(self.link2.flush(), Date())
             }
+        } else if link2.locked && !link2.buffer.isEmpty && !link2.partStale {
+            let watched = link2                             // E1h: compared by identity, not by address
+            l2Part = after(Link2Block.quiet) { [weak self] in
+                guard let self, self.link2 === watched, self.link2Expected else { return }
+                self.l2Part = nil
+                watched.markPartial()
+                self.l2SnapshotCount()
+            }
         }
     }
 
     private func deliver(_ plain: [UInt8], _ t: Date) {
         guard !plain.isEmpty else { return }
-        for f in reassembler.feed(plain) { onFrame?(f, t) }
+        for f in reassembler.feed(plain) {
+            if f.kind == .status { plainStatus += 1 }
+            onFrame?(f, t)
+        }
     }
 
     // MARK: writes
@@ -436,9 +481,13 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
                 return
             }
             reassembler = Reassembler()
+            l2Part?.cancel()
+            l2Part = nil
             link2 = Link2Decoder()
-            link2Expected = false
+            l2Snapshot.value = (expected: link2Expected, damaged: 0, lastRx: 0.0)   // E1h: a new decoder counts from 0
+            link2Expected = true
             rxBytes = 0
+            plainStatus = 0
             lastNotification = nil
             deviceID = p.identifier
             // ATT MTU = the largest write without response + 3 (the old BLE112 gives 23, the BGM220S 247)

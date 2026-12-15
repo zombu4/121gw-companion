@@ -37,6 +37,9 @@ public enum Link2Block {
     public static let textMax = 15                           // answer bytes in one TEXT block
     public static let tick = 0.01002                          // the meter's TIM2 tick in seconds
     public static let lose = 3                               // bad blocks in a row before hunting again
+    /// Seconds without a notification after which part of a block counts as damaged (E1h; the longest pause inside
+    /// one card answer of the F-1.46 trace of 2026-12-15 was 0.451 s; companion frames.L2_QUIET).
+    public static let quiet = 0.5
 
     /// The three Reed-Solomon syndromes (roots 1, alpha, alpha^2; firmware l2_parity).
     public static func syndromes<C: Collection>(_ cw: C) -> [Int] where C.Element == UInt8 {
@@ -70,6 +73,7 @@ public enum Link2Block {
 
 public struct Link2Stats: Equatable, Sendable {
     public var blocks = 0, corrected = 0, lost = 0, stale = 0, readings = 0, meterDropped = 0, locks = 0
+    public var partial = 0                                   // E1h: parts of a block left L2 quiet (markPartial)
 }
 
 public final class Link2Decoder {
@@ -83,15 +87,47 @@ public final class Link2Decoder {
     // (version, 7 settings bytes, 4 id bytes, period ticks, battery)
     private var state: (version: UInt8, st: [UInt8], ident: [UInt8], period: Int, battery: Int)?
 
+    /// E1h: part of a block waited Link2Block.quiet (the app's link); the next 20 bytes decide whether it stays.
+    public private(set) var partStale = false
+    private var staleLen = 0
+
     public init() {}
 
     struct DecodeError: Error { let why: String }
+
+    /// L2 quiet passed with part of a block held while locked (E1h, companion frames.Link2.mark_partial): counted once
+    /// in stats.partial; the next bytes decide whether the part stays (it and they make the next block exactly).
+    public func markPartial() {
+        if !locked || buffer.isEmpty || partStale { return }
+        partStale = true
+        staleLen = buffer.count
+        stats.partial += 1
+    }
+
+    /// The link switched the decoder in or out: a stale mark no longer applies.
+    public func clearPartStale() {
+        partStale = false
+        staleLen = 0
+    }
+
+    /// With 20 bytes after a stale part: keep the part only when the first window is an exact codeword of a valid type
+    /// whose sequence number follows the last block (the exact test alone when no block came since the lock);
+    /// otherwise drop the old bytes, stay locked, and the new bytes are the next block.
+    private func partDecide() {
+        let w = buffer[0..<Link2Block.length]
+        let next = seq.map { (($0 + 1) & 0x3F) == Int(w[0] & 0x3F) } ?? true
+        if !(Link2Block.exact(w) && next) { buffer.removeFirst(staleLen) }
+        clearPartStale()
+    }
 
     /// (plain bytes for the Reassembler, [(status frame F2, seconds before the chunk arrived)]).
     public func feed<C: Collection>(_ chunk: C) -> (plain: [UInt8], readings: [([UInt8], Double)]) where C.Element == UInt8 {
         buffer.append(contentsOf: chunk)
         var plain: [UInt8] = [], readings: [([UInt8], Double)] = []
         let L = Link2Block.length
+        if partStale {
+            if !locked { clearPartStale() } else if buffer.count >= L { partDecide() }
+        }
         while true {
             if !locked {
                 if buffer.count < 2 * L { break }

@@ -69,6 +69,8 @@ extension MeterController {
             do {
                 try await ops(op) { _ in
                     let c = self.cardClient()
+                    let link = self.link
+                    c.damage = { link.l2Damage() }          // E1h: careful pieces sent again early; pagers keep nil
                     self.cardCancel = { c.cancelled = true }
                     try await job(self.newCard(c), c)
                 }
@@ -148,7 +150,7 @@ extension MeterController {
     func settingsGet() async {
         settings.error = nil
         do {
-            let (items, interval) = try await ops("settings") { _ in try await self.settingsClient(self.cardClient()).read() }
+            let (items, interval) = try await ops("settings", needDesk: !has(.meterAPI)) { _ in try await self.settingsClient(self.cardClient()).read() }
             settings.items = items
             rememberLogging(items, interval: interval)
         } catch {
@@ -165,7 +167,7 @@ extension MeterController {
     func settingsPut(_ id: Int, _ value: Int) async {
         settings.error = nil
         do {
-            settings.items = try await ops("settings") { _ in try await self.settingsClient(self.cardClient()).put(id, value) }
+            settings.items = try await ops("settings", needDesk: !has(.meterAPI)) { _ in try await self.settingsClient(self.cardClient()).put(id, value) }
             rememberLogging(settings.items, interval: nil)
             if let i = settings.items.first(where: { $0.id == id }) { event("setting \(i.code) set to \(i.text)") }
         } catch {
@@ -178,12 +180,13 @@ extension MeterController {
     func diagRead() async {
         let n = (versionNumber.map { $0 >= Version(1, 1, 1) } ?? false) ? TransferDiagnosis.count : TransferDiagnosis.baseCount
         do {
-            let v = try await ops("diagnosis") { s -> [Int] in
+            let stallsWanted = has(.readStall)
+            let (v, stalls) = try await ops("diagnosis") { s -> ([Int], Int?) in
                 var out: [Int] = []
                 for i in 0..<n { out.append(try await s.statusValue(i)) }
-                return out
+                return (out, stallsWanted ? try await s.statusValue(TransferDiagnosis.stallIndex) : nil)
             }
-            diag = DiagState(values: v, text: TransferDiagnosis.explain(v))
+            diag = DiagState(values: v, text: TransferDiagnosis.explain(v, stalls: stalls))
         } catch {
             diag = DiagState(values: [], text: error.localizedDescription)
         }

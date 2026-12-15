@@ -163,6 +163,10 @@ public struct TransferStats: Equatable, Sendable {
     }
 }
 
+/// Seconds of a monotonic clock (system uptime): for intervals that a change of the wall clock must not stretch
+/// (E1h: the card client's quiet test and the link's last notification time).
+public func monoNow() -> Double { ProcessInfo.processInfo.systemUptime }
+
 /// A value behind a lock: written by a transfer running off the main thread, read by the page.
 public final class Locked<T>: @unchecked Sendable {
     private var v: T

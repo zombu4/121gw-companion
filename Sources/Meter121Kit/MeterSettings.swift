@@ -273,11 +273,17 @@ public enum TransferDiagnosis {
         "step \(cardStep[v >> 8] ?? String(v >> 8)), FatFs result \(v & 0xFF)"
     }
 
-    public static func explain(_ v: [Int]) -> String {
+    /// STATUS 56 (F-1.39): card read stalls ended with CMD12 (firmware sd/diskio.s).
+    public static let stallIndex = 56
+
+    /// `stalls`: STATUS 56 of F-1.39 and newer.
+    public static func explain(_ v: [Int], stalls: Int? = nil) -> String {
         guard v.count >= 7 else { return "" }
         let op = v[3] & 0xFF, reason = v[3] >> 8
         let why: [String: String] = [
-            "1/1": "read: card did not return to the transfer state", "1/2": "read: SDIO error flag",
+            "1/1": "read: card did not return to the transfer state (F-1.39 on: the same sector stalled twice)","1/2": "read: SDIO error flag",
+            "1/4": "read: card did not return to the transfer state after the CMD12 of a stall",
+            "1/5": "read: the card refused the read command (error answer to CMD16 / CMD17, F-1.43 on)",
             "1/3": "read: data end / DMA end not seen in time", "2/1": "write: card did not return to the transfer state",
             "2/2": "write: the end-of-write wait ran out of polls (or CMD12 failed)", "2/3": "write: SDIO error code",
         ]
@@ -319,6 +325,7 @@ public enum TransferDiagnosis {
             let ans = a22 & 0x8000 == 0 ? "none" : "SD error \(a22 >> 8 & 0x7F), \(a22 & 0xFF) block(s) written"
             text += "; last write wait that ran out: \(phase) after \(v[22]) ticks of 10 ms (the end-wait values above are from that moment); last ACMD22 answer: \(ans); \(v[24]) late block(s) confirmed, \(v[25]) block(s) written again"
         }
+        if let stalls { text += "; \(stalls) read stall(s) ended with CMD12 and the sector read again" }
         return text
     }
 }

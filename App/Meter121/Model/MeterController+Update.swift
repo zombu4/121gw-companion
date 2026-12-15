@@ -272,9 +272,14 @@ extension MeterController {
             }
         } else {
             let before = bootloader
+            // the version word of START goes into the bootloader mark the firmware reports: a release's, or the one
+            // given with an own file (FirmwareView); never 0 (the meter would report B-0.00).  Checked before update
+            // mode, so a refusal leaves the meter as it was
+            guard let ver = Version.bootloaderMark(p.expect) else {
+                throw OpsError.refused("no version for the bootloader mark: nothing sent")
+            }
             try await enterUpdateMode()
-            let ver = p.expect != nil ? Version(meterText: p.text, prefix: "B") : nil
-            missed = try await bootSend(boot, kind: Transfer.kindBootloader, version: ver.map { $0.a << 16 | $0.b << 8 | $0.c }, text: p.text)
+            missed = try await bootSend(boot, kind: Transfer.kindBootloader, version: ver.markWord, text: p.text)
             // a bootloader transfer leaves the firmware mark: after a refused END the old bootloader starts the old
             // firmware too.  Only an expected version other than the one before tells an accepted END from a
             // refused one (and the one before must be known)

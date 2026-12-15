@@ -44,6 +44,8 @@ final class MeterController: ObservableObject {
     nonisolated static let xdiagWait = 2.0
     static let deskStale = 4.0
     static let deskProbeTimeout = 1.5
+    static let showWait = 3.0                    // seconds for the answer to WHERE / SHOW (sent twice at most)
+    static let ldOpenWait = 5.0                  // seconds for page Ld to answer the status request after SHOW 39
     static let hbSend = 5.0
     static let aliveGap = 8.0
     static let offlineAfter = 60.0
@@ -158,7 +160,7 @@ final class MeterController: ObservableObject {
         if !connected { return "not connected to a meter" }
         if updateActive { return "a firmware or bootloader update is running" }
         if mode == .bootloader { return "the meter is in its update mode" }
-        if !desk { return "show the SETUP page Ld on the meter first (Bluetooth on, logging off)" }
+        if !desk && !has(.meterAPI) { return "show the SETUP page Ld on the meter first (Bluetooth on, logging off)" }
         if let b = opsBusy { return "the link is busy: \(b)" }
         return nil
     }
@@ -273,6 +275,13 @@ final class MeterController: ObservableObject {
             do { try await link.send(Frames.versionRequest) } catch { break }
             await waitFor(Self.versionWait) { self.versionAnswer != nil }
             event("version question: " + (versionAnswer.map { "answer \($0)" } ?? (versionEcho != nil ? "echo only" : "no answer")))
+            if versionAnswer != nil || versionEcho != nil {
+                if link.link2.locked {
+                    event("link 2 blocks from an earlier connection: decoded")
+                } else {
+                    link.link2Expected = false       // plain answers: no decoder in front (it holds bytes back)
+                }
+            }
             if let v = versionAnswer {
                 fwKind = .fast
                 version = v
@@ -289,6 +298,7 @@ final class MeterController: ObservableObject {
                 mode = .firmware
                 event("the meter echoed the version question without a version: not the open firmware's fast build")
             } else if let v = await bootProbe() {
+                link.link2Expected = false           // the bootloader answers plain
                 setBootloaderMode(v)
                 event("update-mode probe: bootloader \(v)")
                 await releaseCheckNow()
@@ -366,18 +376,21 @@ final class MeterController: ObservableObject {
     }
 
     /// Runs `job` with the link to itself: a page Ld sender and the 0x82 answer queue cleared.  Refused when not
-    /// connected, during an update, while another operation runs after `wait`, or (needDesk) without page Ld.
+    /// connected, during an update, while another operation runs after `wait`, or (needDesk) without page Ld on a
+    /// firmware before F-1.33.  From F-1.33 on (meter API) a needDesk job shows page Ld itself (SHOW 39) and
+    /// afterwards the page shown before.
     func ops<T>(_ what: String, needDesk: Bool = true, wait: Double = 0,
                 _ job: (Sender) async throws -> T) async throws -> T {
         if !connected { throw OpsError.refused("not connected to a meter") }
         if updateActive && what != "update" { throw OpsError.refused("a firmware or bootloader update is running") }
-        if needDesk && !desk { throw OpsError.refused("show the SETUP page Ld on the meter first (Bluetooth on, logging off)") }
+        let opens = needDesk && has(.meterAPI)
+        if needDesk && !desk && !opens { throw OpsError.refused("show the SETUP page Ld on the meter first (Bluetooth on, logging off)") }
         let end = Date().addingTimeInterval(wait)
         while opsBusy != nil {
             if Date() >= end { throw OpsError.refused("the link is busy: \(opsBusy ?? "another operation")") }
             await sleep(0.05)
         }
-        if needDesk && !desk { throw OpsError.refused("show the SETUP page Ld on the meter first (Bluetooth on, logging off)") }
+        if needDesk && !desk && !opens { throw OpsError.refused("show the SETUP page Ld on the meter first (Bluetooth on, logging off)") }
         opsBusy = what
         busyText = what
         let s = Sender { [link] in try await link.send($0) }
@@ -388,7 +401,77 @@ final class MeterController: ObservableObject {
             opsBusy = nil
             busyText = ""
         }
-        return try await job(s)
+        var back: Int?
+        do {
+            if needDesk && !desk { back = try await openLd(s) }
+            let r = try await job(s)
+            if let b = back { await closeLd(b) }
+            return r
+        } catch {
+            if let b = back { await closeLd(b) }
+            throw error
+        }
+    }
+
+    /// The meter's WHERE answer (meter API, F-1.33 on).
+    func whereAnswer(_ c: CardClient) async throws -> MeterWhere {
+        let (st, _, data) = try await c.request(CardProtocol.tWhere, timeout: Self.showWait, retries: 2,
+                                                answer: CardProtocol.answerHead + 5)
+        guard st == 0, let w = MeterWhere(data) else {
+            throw OpsError.refused("the meter did not say which page it shows (status \(st))")
+        }
+        return w
+    }
+
+    /// Shows page Ld for an operation (SHOW 39): the page shown before (to show again afterwards), or nil when page Ld
+    /// was already shown.  Refused with the meter's reason when it cannot show the page.
+    private func openLd(_ s: Sender) async throws -> Int? {
+        let c = cardClient()
+        let w = try await whereAnswer(c)
+        if w.onLd {
+            desk = true
+            return nil
+        }
+        let st: Int
+        do {
+            (st, _, _) = try await c.request(CardProtocol.tShow, [CardProtocol.itemLd], timeout: Self.showWait, retries: 2,
+                                             answer: CardProtocol.answerHead)
+        } catch {
+            // the answer lost, not the request: the page can be Ld now
+            if let now = try? await whereAnswer(c), now.onLd {
+                desk = true
+                await closeLd(w.item)
+            }
+            throw OpsError.refused("the meter did not answer the request to show page Ld (\(error.localizedDescription))")
+        }
+        if st != 0 {
+            throw OpsError.refused("the meter cannot show page Ld now" + (w.refusal.map { ": " + $0 } ?? " (status \(st))"))
+        }
+        let end = Date().addingTimeInterval(Self.ldOpenWait)
+        while Date() < end {
+            if try await s.probe(timeout: Self.deskProbeTimeout) {
+                desk = true
+                plainOnLd()
+                event("page Ld shown by the app (SHOW, page \(w.item) before)")
+                return w.item
+            }
+        }
+        await closeLd(w.item)
+        throw OpsError.refused("the meter did not answer on page Ld after the request to show it")
+    }
+
+    /// After an operation for which the app showed page Ld: the page shown before again (SHOW item), so the readings
+    /// come again; a failure is only noted (the page can still be left with LEAVE or SETUP).
+    private func closeLd(_ item: Int) async {
+        guard item != Int(CardProtocol.itemLd) else { return }
+        do {
+            let (st, _, _) = try await cardClient().request(CardProtocol.tShow, [UInt8(item)], timeout: Self.showWait,
+                                                            retries: 2, answer: CardProtocol.answerHead)
+            event("page \(item) shown again by the app (SHOW: status \(st))")
+            if st == 0 { desk = false }
+        } catch {
+            event("page \(item) not shown again: \(error.localizedDescription)")
+        }
     }
 
     /// Desk mode: no status frame for deskStale seconds on a connected meter with the transfer -> ask; an answer
@@ -400,7 +483,10 @@ final class MeterController: ObservableObject {
             let was = desk
             let now = try await ops("page check", needDesk: false) { try await $0.probe(timeout: Self.deskProbeTimeout) }
             desk = now
-            if now && !was { event("page Ld shown") }
+            if now && !was {
+                event("page Ld shown")
+                plainOnLd()
+            }
         } catch is OpsError {
             return
         } catch {
@@ -408,12 +494,28 @@ final class MeterController: ObservableObject {
         }
     }
 
+    /// Page Ld answered: when the decoder has not locked on link-2 blocks the meter sends plain bytes, so they stop
+    /// passing the decoder (it holds bytes back while it hunts).  link2Connect sets link2Expected again.
+    func plainOnLd() {
+        if link.link2Expected && !link.link2.locked && !l2c.on { link.link2Expected = false }
+    }
+
+    /// True when LEAVE is sent: the firmware takes it (F-1.17 on), or its version is not known because the app
+    /// connected while page Ld was shown (the version is asked once the page is left): LEAVE is tried then.
+    var canLeaveLd: Bool { has(.leaveLd) || (desk && version == nil && fwKind == .unknown) }
+
     /// Leave page Ld from the phone (keys do not reach the meter there); F-1.17 on.
     func leaveLd() async throws {
-        guard has(.leaveLd) else {
-            throw OpsError.refused("this firmware (\(version ?? "unknown")) cannot be told to leave the page Ld: press SETUP on the meter")
+        let old = OpsError.refused("this firmware (\(version ?? "unknown")) cannot be told to leave the page Ld: press SETUP on the meter")
+        guard canLeaveLd else { throw old }
+        do {
+            try await ops("leave page Ld", needDesk: false, wait: 2.5) { s in
+                guard self.desk else { throw OpsError.refused("page Ld is not shown") }
+                try await s.leave()
+            }
+        } catch is TransferError where !has(.leaveLd) {
+            throw old                                // version not known: a firmware before F-1.17 does not answer
         }
-        try await ops("leave page Ld", wait: 2.5) { try await $0.leave() }
         event("page Ld left by the app (LEAVE request)")
     }
 
@@ -429,6 +531,29 @@ final class MeterController: ObservableObject {
             if keyEcho == f { return true }
         }
         return false
+    }
+
+    enum Link2Start { case echo, blocks }
+
+    /// Key code 0xA8 (link 2 on): .echo when the meter echoed it, .blocks when link 2 blocks came without the echo, nil
+    /// when neither.  P7 (2026-12-13, a meter with F-1.40): a second 0xA8 while the meter's link 2 already runs stopped
+    /// every transmission of F-1.31 .. F-1.40 until 0xFD (firmware ble/link2.s l2_request).  So 0xA8 is sent again only
+    /// when, since the last send, no link 2 block came, the decoder is not locked, and a plain status frame came (the
+    /// meter's link 2 is off while it sends those); with nothing at all it is not sent again (the alive check deals
+    /// with a silent link).
+    func link2Request() async throws -> Link2Start? {
+        let f = Frames.keyFrame(0xA8)
+        let first = link.link2.stats.blocks
+        for _ in 0..<Self.xdiagTries {
+            keyEcho = nil
+            let blocks0 = link.link2.stats.blocks, plain0 = link.plainStatus
+            try await link.send(f)
+            await waitFor(Self.xdiagWait) { self.keyEcho == f }
+            if keyEcho == f { return .echo }
+            if link.link2.locked || link.link2.stats.blocks != blocks0 { return .blocks }   // its echo was lost
+            if link.plainStatus == plain0 { return nil }                                      // no answer at all
+        }
+        return link.link2.stats.blocks != first ? .blocks : nil
     }
 
     func press(_ key: MeterKey, long: Bool = false) async throws {
@@ -479,18 +604,23 @@ final class MeterController: ObservableObject {
         guard link2Supported else { return }
         let idx = paceSaved() ?? Self.paceStart
         do {
-            let ok = try await ops("link 2", needDesk: false, wait: 2.5) { _ -> Bool in
+            let failed = try await ops("link 2", needDesk: false, wait: 2.5) { _ -> String? in
                 if self.desk { throw OpsError.refused("page Ld owns the link") }
-                guard try await self.keyWithEcho(0xAA + UInt8(idx)) else { return false }
+                guard try await self.keyWithEcho(0xAA + UInt8(idx)) else { return "the pace key" }
                 self.link.link2Expected = true          // from the 0xA8 echo on the meter sends blocks
-                guard try await self.keyWithEcho(0xA8) else {
+                switch try await self.link2Request() {
+                case .echo: return nil
+                case .blocks:
+                    self.event("link 2: no echo of 0xA8, but blocks arrive: the meter sends link 2")
+                    return nil
+                case nil:
                     self.link.link2Expected = false
-                    return false
+                    self.event("link 2: no echo of 0xA8 and no blocks")
+                    return ""
                 }
-                return true
             }
-            guard ok else {
-                event("link 2: no echo after \(Self.xdiagTries) tries")
+            if let failed {
+                if !failed.isEmpty { event("link 2: no echo of \(failed) after \(Self.xdiagTries) tries") }
                 return
             }
         } catch {
@@ -540,7 +670,7 @@ final class MeterController: ObservableObject {
             if s.blocks == w.2 && statusFrames > w.3 {
                 let ok = try await ops("link 2", needDesk: false) { _ -> Bool in
                     guard try await self.keyWithEcho(0xAA + UInt8(self.l2c.pace)) else { return false }
-                    return try await self.keyWithEcho(0xA8)
+                    return try await self.link2Request() != nil
                 }
                 event(ok ? "link 2 set again (the meter had left it)" : "link 2: the meter did not echo")
                 return
@@ -604,6 +734,7 @@ final class MeterController: ObservableObject {
         event(String(format: "the meter did not answer for %.0f s (3 questions): connecting again", Date().timeIntervalSince(alive.0)))
         paceFail("the link stalled")
         alive = (Date(), link.rxBytes)
+        try? await link.send(Frames.heartbeatOff)      // P7: frees a meter with F-1.31 .. F-1.40 stuck after a second 0xA8
         link.connect(link.deviceID ?? link.address)
     }
 

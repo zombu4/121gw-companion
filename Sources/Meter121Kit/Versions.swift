@@ -32,6 +32,17 @@ public struct Version: Comparable, Hashable, Sendable, CustomStringConvertible {
 
     public var firmwareText: String { "F-\(a).\(b)\(c)" }
     public var bootloaderText: String { "B-\(a).\(b)\(c)" }
+
+    /// The version word of an update START: it becomes the bootloader mark the firmware reports (B-A.BC).
+    public var markWord: Int { a << 16 | b << 8 | c }
+
+    /// The version for the bootloader mark from "B-A.BC" (ASCII digits only); nil for anything else and for B-0.00,
+    /// which as a mark makes the meter report B-0.00 (2026-12-13).
+    public static func bootloaderMark(_ text: String?) -> Version? {
+        guard let t = text, t.unicodeScalars.allSatisfy({ $0.isASCII }),
+              let v = Version(meterText: t, prefix: "B"), v != Version(0, 0, 0) else { return nil }
+        return v
+    }
 }
 
 /// What the connected firmware can do, by the first version that brought it.
@@ -48,6 +59,8 @@ public enum Feature: CaseIterable, Sendable {
     case link2               // F-1.31: link 2 blocks (key codes 0xA8, 0xAA..0xB2)
     case packed              // F-1.32: READZ and packed page Ld transfers
     case userContinuity      // F-1.33: continuity codes 16 / 17, settings 0x02D and 0x02F
+    case meterAPI            // F-1.33: WHERE 0x1B, SHOW 0x1C, settings GET / PUT on every screen (ble/bfapi.s)
+    case readStall           // F-1.39: STATUS 56, card read stalls ended with CMD12 (sd/diskio.s)
     case clamp               // F-1.35: setting 0x020 bits 7..5 (CLP), clamp code in status byte 13 (issue 39)
 
     public var since: Version {
@@ -62,8 +75,9 @@ public enum Feature: CaseIterable, Sendable {
         case .heartbeat: Version(1, 2, 6)
         case .link2: Version(1, 3, 1)
         case .packed: Version(1, 3, 2)
-        case .userContinuity: Version(1, 3, 3)
+        case .userContinuity, .meterAPI: Version(1, 3, 3)
         case .clamp: Version(1, 3, 5)
+        case .readStall: Version(1, 3, 9)
         }
     }
 }

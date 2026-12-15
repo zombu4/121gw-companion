@@ -39,7 +39,10 @@ public enum Releases {
             guard let tag = r["tag_name"] as? String else { continue }
             let published = String((r["published_at"] as? String ?? "").prefix(10))
             if let v = Version(tag: tag, prefix: "bl-v") {
-                out[.bootloader]!.append(Entry(version: v, tag: tag, text: v.bootloaderText, published: published))
+                // bl-v0.0.0 would install the mark B-0.00: never offered
+                if v != Version(0, 0, 0) {
+                    out[.bootloader]!.append(Entry(version: v, tag: tag, text: v.bootloaderText, published: published))
+                }
             } else if let v = Version(tag: tag, prefix: "ios-v") {
                 out[.app]!.append(Entry(version: v, tag: tag, text: v.description, published: published))
             } else if tag.hasPrefix("v"), let v = Version(tag: tag, prefix: "v") {

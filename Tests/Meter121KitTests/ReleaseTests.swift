@@ -31,6 +31,18 @@ final class ReleaseTests: XCTestCase {
         XCTAssertEqual(r[.firmware]!.first?.published, "2026-11-09")
     }
 
+    // B1 (2026-12-15): the version for the bootloader mark; B-0.00 never (the meter would report B-0.00)
+    func testBootloaderMark() throws {
+        XCTAssertEqual(Version.bootloaderMark("B-1.18")?.markWord, 0x0001_0108)
+        XCTAssertEqual(Version.bootloaderMark("B-9.99")?.markWord, 0x0009_0909)
+        for bad: String? in [nil, "", "EEV", "F-1.18", "B-1.1", "B-0.00", "B-1.1\u{0663}", " B-1.18"] {
+            XCTAssertNil(Version.bootloaderMark(bad), bad ?? "nil")
+        }
+        XCTAssertEqual(Version(meterText: "B-0.00", prefix: "B"), Version(0, 0, 0))   // the meter's own report
+        let json = #"[{"tag_name": "bl-v0.0.0"}, {"tag_name": "bl-v1.1.8"}]"#
+        XCTAssertEqual(try Releases.parse(Data(json.utf8))[.bootloader]!.map(\.text), ["B-1.18"])
+    }
+
     func image(sp: Int = 0x2000_8000, reset: Int = 0x0800_6101, size: Int = 4096) -> [UInt8] {
         var d = [UInt8](repeating: 0, count: size)
         for i in 0..<4 { d[i] = UInt8((sp >> (8 * i)) & 0xFF); d[4 + i] = UInt8((reset >> (8 * i)) & 0xFF) }

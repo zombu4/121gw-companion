@@ -11,6 +11,7 @@ struct FirmwareSection: View {
     @State private var kind = Releases.Kind.firmware
     @State private var pending: (InstallPick, InstallPlan)?
     @State private var word = ""
+    @State private var blVersion = ""            // an own bootloader file: its version for the mark (B-A.BC)
     @State private var importing = false
     @State private var fileError: String?
     @State private var checking = false
@@ -167,17 +168,30 @@ struct FirmwareSection: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Install \(plan.label) as \(plan.kind.rawValue)?").font(.headline)
                     ForEach(Array(plan.warnings.enumerated()), id: \.offset) { _, w in Text(w).font(.callout) }
+                    let needVer = pick.kind == .bootloader && pick.expect == nil
+                    let ver = blVersion.trimmingCharacters(in: .whitespaces)
+                    if needVer {
+                        Text("Version of this bootloader, as its build prints it (it goes into the bootloader mark the meter reports):")
+                            .font(.callout)
+                        TextField("B-1.18", text: $blVersion)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder)
+                    }
                     TextField("Type \(InstallPlan.word) to go on", text: $word)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                         .textFieldStyle(.roundedBorder)
                     Button("Install") {
-                        meter.runUpdate(pick.kind == .firmware ? "firmware" : "bootloader", picks: [pick.kind: pick])
+                        var p = pick
+                        if needVer { p.text = ver; p.expect = ver }
+                        meter.runUpdate(pick.kind == .firmware ? "firmware" : "bootloader", picks: [pick.kind: p])
                         pending = nil
                         word = ""
+                        blVersion = ""
                     }
                     .benchButton(accent: true)
-                    .disabled(word != InstallPlan.word)
+                    .disabled(word != InstallPlan.word || (needVer && Version.bootloaderMark(ver) == nil))
                 }
                 .padding(16)
             }

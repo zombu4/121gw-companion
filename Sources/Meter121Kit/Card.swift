@@ -11,6 +11,8 @@ import Foundation
 public enum CardProtocol {
     public static let tList: UInt8 = 0x10, tRead: UInt8 = 0x11, tChunk: UInt8 = 0x12, tDelete: UInt8 = 0x13
     public static let tInfo: UInt8 = 0x14, tFormat: UInt8 = 0x15, tReadZ: UInt8 = 0x1A
+    public static let tWhere: UInt8 = 0x1B, tShow: UInt8 = 0x1C      // meter API on every screen (F-1.33, ble/bfapi.s)
+    public static let itemLd: UInt8 = 39                             // set_item of the SETUP page Ld (set/menu.s)
     public static let tAnswer: UInt8 = 0x82
     public static let formatWord = Array("FORMAT".utf8)
     public static let stOK = 0, stNotNow = 3, stNotFound = 0x20, stName = 0x21, stArg = 0x22, stProtected = 0x23
@@ -185,6 +187,16 @@ public final class CardClient: @unchecked Sendable {
     private let _cancelled = Locked(false)
     public var cancelled: Bool { get { _cancelled.value } set { _cancelled.value = newValue } }   // set by the page
     public var blockTime = 0.0               // link 2: seconds of one block at the pace; 0 without link 2
+    /// E1h (the app's card operations only): (damaged link 2 blocks so far, last notification time on monoNow()).
+    public var damage: (@Sendable () -> (Int, Double))?
+
+    /// E1h: since the send a link 2 block was damaged, a notification came after the send (part of the answer
+    /// arrived) and the meter has been quiet Link2Block.quiet since: this send's answer cannot come whole.
+    private func damagedAndQuiet(_ lost0: Int, _ tSend: Double) -> Bool {
+        guard let d = damage else { return false }
+        let (lost, lastRx) = d()
+        return lost > lost0 && lastRx > tSend && monoNow() - lastRx >= Link2Block.quiet
+    }
 
     public init(send: @escaping Sender.Send, answers: AnswerQueue<[UInt8]>) {
         self.send = send
@@ -201,21 +213,33 @@ public final class CardClient: @unchecked Sendable {
 
     /// (status, field, data) of the answer; CardError after `retries` sends without one.  `answer`: the most bytes the
     /// answer can have (GitHub issue 49: a small piece waits for its own blocks with link 2 on, not the largest answer's).
+    /// `early` (E1h, only the careful CHUNK and LIST, which are safe to repeat): with `damage` set, the wait of a send
+    /// ends as soon as its answer is known damaged and the meter has been quiet Link2Block.quiet, not at the timeout.
     public func request(_ type: UInt8, _ payload: [UInt8] = [], timeout: Double? = nil, retries: Int = CardClient.retries,
-                        answer: Int = CardProtocol.answerMax) async throws -> (Int, Int, [UInt8]) {
+                        answer: Int = CardProtocol.answerMax, early: Bool = false) async throws -> (Int, Int, [UInt8]) {
         let t = max(timeout ?? Self.timeouts[type] ?? 10, l2Wait(answer))
+        let watch = early && damage != nil
         seq = (seq + 1) & 0xFFFF
         let mySeq = seq
         let pkt = Transfer.packet(type, mySeq, payload)
         for _ in 0..<retries {
             answers.clear()
+            let lost0 = watch ? (damage?().0 ?? 0) : 0          // before the send: a loss during the write counts (E1h)
             try await send(pkt)
+            let tSend = monoNow()
             let end = Date().addingTimeInterval(t)
-            while Date() < end {
+            sendLoop: while Date() < end {
                 if cancelled { throw CardError("cancelled") }
-                guard let f = await answers.get(timeout: min(0.5, max(0.01, end.timeIntervalSinceNow)), cancelled: { self.cancelled })
-                else { continue }
-                guard let a = CardProtocol.parseAnswer(f), a.seq == mySeq else { continue }
+                guard let f = await answers.get(timeout: min(watch ? 0.05 : 0.5, max(0.01, end.timeIntervalSinceNow)),
+                                                cancelled: { self.cancelled })
+                else {
+                    if watch && damagedAndQuiet(lost0, tSend) { break sendLoop }   // E1h: send again now
+                    continue
+                }
+                guard let a = CardProtocol.parseAnswer(f), a.seq == mySeq else {
+                    if watch && answers.isEmpty && damagedAndQuiet(lost0, tSend) { break sendLoop }
+                    continue
+                }
                 return (a.status, a.field, a.data)
             }
             if cancelled { throw CardError("cancelled") }
@@ -299,7 +323,7 @@ public final class Card {
             let status: Int, field: Int, data: [UInt8]
             do {
                 (status, field, data) = try await c.request(CardProtocol.tList, CardProtocol.listRequest(start, most: most), timeout:
-                    rtts.isEmpty ? CardClient.timeouts[CardProtocol.tList]! : carefulWait(), retries: 1)
+                    rtts.isEmpty ? CardClient.timeouts[CardProtocol.tList]! : carefulWait(), retries: 1, early: true)
             } catch {
                 if c.cancelled { throw error }
                 carefulStats.again += 1
@@ -406,7 +430,7 @@ public final class Card {
                 var status: Int?, field = 0, d: [UInt8] = []
                 do {
                     let r = try await c.request(CardProtocol.tChunk, CardProtocol.chunkRequest(idx, size: sz), timeout: carefulWait(), retries: 1,
-                                                answer: CardProtocol.answerHead + sz)
+                                                answer: CardProtocol.answerHead + sz, early: true)
                     (status, field, d) = (r.0, r.1, r.2)
                 } catch {
                     if c.cancelled { throw error }
@@ -584,5 +608,27 @@ public final class Card {
         r.copied = todo.count
         r.bytes = total
         return r
+    }
+}
+
+/// The meter API's WHERE answer (F-1.33 on, ble/bfapi.s): dial position, function, SETUP page, edit state and flags.
+public struct MeterWhere: Equatable, Sendable {
+    public let dial: Int, mode: Int, item: Int, edit: Int, flags: Int
+
+    public init?(_ data: [UInt8]) {
+        guard data.count >= 5 else { return nil }
+        dial = Int(data[0]); mode = Int(data[1]); item = Int(data[2]); edit = Int(data[3]); flags = Int(data[4])
+    }
+
+    /// Flag bit 0: page Ld owns the link.
+    public var onLd: Bool { flags & 1 != 0 }
+
+    /// Why the meter refuses SHOW in this state (the refusals of ble/bfapi.s api_request), or nil.
+    public var refusal: String? {
+        for (bit, text) in [(6, "it restarts for an install"), (3, "it is in calibration mode"), (1, "it is logging"),
+                            (2, "it shows the MEM view"), (5, "it was just switched on (wait 2 s)")] where flags >> bit & 1 != 0 {
+            return text
+        }
+        return edit != 0 ? "a SETUP page is being changed on it" : nil
     }
 }

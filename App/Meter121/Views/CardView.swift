@@ -68,7 +68,7 @@ struct CardView: View {
                 .font(.caption).foregroundStyle(Bench.dim(scheme))
             Hairline()
             HStack {
-                if meter.desk && meter.has(.leaveLd) {
+                if meter.desk && meter.canLeaveLd {
                     Button("Leave page Ld") {
                         Task { do { try await meter.leaveLd() } catch { leaveError = error.localizedDescription } }
                     }

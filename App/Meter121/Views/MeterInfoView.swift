@@ -92,7 +92,7 @@ struct MeterInfoView: View {
                     meter.link2Supported ? "asked for" : "not used")
                 if meter.l2c.on {
                     let s = link.link2.stats
-                    ValueRow(label: "Link 2 blocks", value: "\(s.blocks), \(s.corrected) repaired, \(s.lost) lost")
+                    ValueRow(label: "Link 2 blocks", value: "\(s.blocks), \(s.corrected) repaired, \(s.lost) lost, \(s.partial) partial")
                 }
                 ValueRow(label: "Notifications", value: "\(link.stats.notifications)")
                 ValueRow(label: "Damaged bytes", value: "\(link.reassembler.dropped)")
