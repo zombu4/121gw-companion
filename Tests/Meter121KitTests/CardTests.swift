@@ -13,6 +13,10 @@ final class FakeMeter {
     var damageChunk: [Int: Int] = [:]       // chunk idx -> answers with wrong data
     var loseDeleteAnswer = 0
     var staged: [UInt8] = []
+    var readCount = 0                       // READ requests
+    var readzAt: [Int: Int] = [:]           // READZ requests per offset
+    var readzBadAt: Int? = nil              // offset whose packed window never unpacks (ZF-1 firmware fault)
+    var onReadz: ((Int) -> Void)? = nil
     let answers = AnswerQueue<[UInt8]>()
     lazy var client = CardClient(send: { [unowned self] p in self.receive(p) }, answers: answers)
 
@@ -38,7 +42,19 @@ final class FakeMeter {
             guard let f = files.first(where: { $0.key.lowercased() == nm.lowercased() })?.value else { return answer(seq, 0x20) }
             let off = CardProtocol.le(pl, k, 4), len = CardProtocol.le(pl, k + 4, 2)
             staged = off >= f.count ? [] : Array(f[off..<min(f.count, off + len)])
+            readCount += 1
             answer(seq, 0, staged.count, le32(Int(CRC32.checksum(staged))))
+        case CardProtocol.tReadZ:
+            let nm = name(pl), k = 1 + Int(pl[0])
+            guard let f = files.first(where: { $0.key.lowercased() == nm.lowercased() })?.value else { return answer(seq, 0x20) }
+            let off = CardProtocol.le(pl, k, 4), len = CardProtocol.le(pl, k + 4, 2)
+            let raw = off >= f.count ? [] : Array(f[off..<min(f.count, off + len)])
+            readzAt[off, default: 0] += 1
+            let bad = off == readzBadAt && raw.count >= 2
+            staged = bad ? [0xFF] : raw         // method 1, one byte: the test's inflate refuses it
+            onReadz?(off)
+            answer(seq, 0, raw.count, le32(Int(CRC32.checksum(raw))) + [UInt8(staged.count & 0xFF), UInt8(staged.count >> 8),
+                                                                       bad ? 1 : 0])
         case CardProtocol.tChunk:
             let idx = Int(pl[0]) | Int(pl[1]) << 8
             let size = pl.count > 2 ? Int(pl[2]) : CardProtocol.chunk
@@ -78,6 +94,38 @@ final class CardTests: XCTestCase {
         m.files = ["LOG0001.CSV": (0..<20000).map { UInt8(truncatingIfNeeded: $0 * 7) }, "cal.bin": [1, 2, 3],
                    "A.TXT": Array("hello".utf8), "B.TXT": [], "SUB": []]
         return m
+    }
+
+    /// ZF-5: a packed window that never unpacks (F-1.32 .. F-1.46 fixed-code fault) is read plain.
+    func testWindowThatNeverUnpacksIsReadPlain() async throws {
+        let m = fake()
+        m.readzBadAt = 8192
+        m.client.blockTime = 0
+        let card = Card(client: m.client, packed: true, inflate: { _, _ in nil })
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try await card.download("LOG0001.CSV", to: dir, size: 20000)
+        XCTAssertEqual(try [UInt8](Data(contentsOf: url)), m.files["LOG0001.CSV"])
+        XCTAssertEqual(m.readzAt[8192], Card.windowTries)
+        XCTAssertEqual(m.readCount, 1)
+        XCTAssertEqual(card.packedStats.plain, 1)
+    }
+
+    func testCancelDuringThePackedTriesReadsNothingPlain() async throws {
+        let m = fake()
+        m.readzBadAt = 8192
+        m.client.blockTime = 0
+        m.onReadz = { [unowned m] off in if off == 8192 { m.client.cancelled = true } }
+        let card = Card(client: m.client, packed: true, inflate: { _, _ in nil })
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        do {
+            _ = try await card.download("LOG0001.CSV", to: dir, size: 20000)
+            XCTFail("the download did not stop")
+        } catch let e as CardError {
+            XCTAssertEqual(e.message, "cancelled")
+        }
+        XCTAssertEqual(m.readCount, 0)
     }
 
     func testListPagesAndInfo() async throws {

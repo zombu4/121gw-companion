@@ -77,6 +77,7 @@ extension MeterController {
         L.append(row("writes", "\(st.writes), \(st.writeErrors) failed; confirmed after median \(ms(LinkStatistics.percentile(st.writeTimes, 0.5))), max \(ms(st.writeTimes.max()))"))
         L.append(row("signal at discovery", st.rssi.suffix(5).map { "#\($0.0): \($0.1.map { "\($0) dBm" } ?? "?")" }.joined(separator: ", ")))
         L.append(row("MTU", st.mtu.map(String.init) ?? "—"))
+        L.append(row("Bluetooth module", link.module?.text(version: link.stats.moduleVersion) ?? "not known"))
         L.append(row("status frames", "\(statusFrames)" + (framesPerSecond.map { String(format: ", %.1f / s", $0) } ?? "")))
         L.append(row("link 2", l2c.on ? "on, pace \(Self.paceTicks[l2c.pace]) ticks; \(link.link2.stats)" : "off"))
         L.append(row("heartbeat", "\(hb.sent) sent, \(hb.probes) checks, \(hb.dead) dead links"))

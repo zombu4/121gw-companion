@@ -2,8 +2,8 @@
 // ble/bft.s) and the update protocol of the two-part bootloader (bootloader/DESIGN.md 6.3, bl_ble.s).
 //
 // Packet to the meter: B5 5B type seq(2) len(1) payload crc16(2), little-endian, CRC-16/CCITT-FALSE over type..payload.
-// Answer: B5 5B 81 seq(2) 03 status next(2) crc16(2).  Stop and wait on page Ld; two packets in flight in the
-// bootloader.  Packed (IMP-63, F-1.32 / B-1.15): START kind | 0x80 and the DATA bytes are the packed stream.
+// Answer: B5 5B 81 seq(2) 03 status next(2) crc16(2).  Stop and wait on page Ld, except with our own Bluetooth module
+// firmware (Sender.runAhead); two packets in flight in the bootloader.  Packed (IMP-63, F-1.32 / B-1.15): START kind | 0x80 and the DATA bytes are the packed stream.
 
 import Foundation
 
@@ -18,6 +18,17 @@ public enum Transfer {
     public static let timeoutData = 5.0
     public static let timeoutEnd = 120.0
     public static let timeoutStart = 6.0                  // the bootloader erases before it answers START
+    /// With our module firmware: packets on the way at a time.  The meter handles one, two more (480 bytes) fit its ring
+    /// (bft.s BFT_RING_LEN 512).
+    public static let aheadPackets = 3
+    /// Update mode with our module firmware: packets on the way.  The bootloader handles one, three more (720 bytes) fit
+    /// its ring (bl_ble.s RING_LEN 1024).
+    public static let bootAheadPackets = 4
+    public static let aheadLosses = 5                     // breaks in one transfer until the rest goes one at a time
+    public static let aheadWait = 1.0                     // s without an answer
+    public static let aheadSettle = 0.3                   // s for packets on the way to be answered or dropped
+    /// Bytes the meter collects before a card write (bft.s BFT_STAGE_LEN, _ZBUF_OFF).
+    static let stage = 8192, stagePacked = 6144
     public static let rtoMin = 1.0
     public static let retries = 8
     public static let kindFirmware: UInt8 = 0, kindInstall: UInt8 = 1, kindBootloader: UInt8 = 2
@@ -70,14 +81,49 @@ public enum Transfer {
         return hlit <= 286 && hdist <= 30
     }
 
+    /// One final deflate block with the dynamic code for `piece` bytes 0xFF (companion transfer.py _blank_block): packers
+    /// write such a piece with the fixed code, which the meter does not unpack, so empty areas would go out raw.
+    static let blankBlock: [UInt8] = [0xED, 0xC1, 0x81, 0x00, 0x00, 0x00, 0x00, 0x80, 0x20, 0x7F, 0xEA, 0x07, 0xF9, 0x62, 0xDB,
+                                      0xB6, 0xE5, 0x08]
+
+    /// The numbers of the DATA packets that make the meter write to the card before it answers (bft.s .Lpk_data,
+    /// bft_zdata): it hears nothing meanwhile, so no packet may follow them before their answer.
+    static func cardWrites(_ stream: [UInt8], size: Int, packed: Bool) -> Set<Int> {
+        var out: Set<Int> = [], staged = 0, received = 0, at = 0
+        if !packed {
+            for (n, at) in stride(from: 0, to: stream.count, by: maxPayload).enumerated() {
+                staged += min(maxPayload, stream.count - at)
+                if staged > stage - maxPayload || at + maxPayload >= size {
+                    out.insert(n)
+                    staged = 0
+                }
+            }
+            return out
+        }
+        while at + 4 <= stream.count {
+            let raw = Int(stream[at]) | Int(stream[at + 1]) << 8
+            at += 4 + ((Int(stream[at + 2]) | Int(stream[at + 3]) << 8) & ~rawPiece)
+            received += raw
+            if staged + raw > stagePacked || received == size {
+                out.insert((at - 1) / maxPayload)          // the packet with the last byte of the piece
+                staged = 0
+            }
+            staged += raw
+        }
+        return out
+    }
+
     /// The packed stream: per piece raw length u16, packed length u16 (0x8000 | raw length: the raw bytes follow).
-    public static func packStream(_ data: [UInt8], deflate: Deflate?, piece: Int = piece) -> [UInt8] {
+    /// `blank`: pieces of 0xFF packed too (only with our module firmware).
+    public static func packStream(_ data: [UInt8], deflate: Deflate?, piece: Int = piece, blank: Bool = false) -> [UInt8] {
         var out: [UInt8] = []
         var p = 0
         while p < data.count {
             let raw = Array(data[p..<min(p + piece, data.count)])
             func u16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8)] }
-            if let blk = deflate?(raw), meterTakes(blk), blk.count < raw.count {
+            if blank && raw.count == Transfer.piece && raw.allSatisfy({ $0 == 0xFF }) {
+                out += u16(raw.count) + u16(blankBlock.count) + blankBlock
+            } else if let blk = deflate?(raw), meterTakes(blk), blk.count < raw.count {
                 out += u16(raw.count) + u16(blk.count) + blk
             } else {
                 out += u16(raw.count) + u16(rawPiece | raw.count) + raw
@@ -128,13 +174,14 @@ public final class AnswerQueue<T>: @unchecked Sendable {
         return items.isEmpty ? nil : items.removeFirst()
     }
 
-    /// The next item, waiting up to `timeout` seconds (nil after that, or when `cancelled` says so).
-    public func get(timeout: Double, cancelled: () -> Bool = { false }) async -> T? {
+    /// The next item, waiting up to `timeout` seconds (nil after that, or when `cancelled` says so); `look`: seconds
+    /// between two looks.
+    public func get(timeout: Double, look: Double = 0.01, cancelled: () -> Bool = { false }) async -> T? {
         let end = Date().addingTimeInterval(timeout)
         while true {
             if let x = take() { return x }
             if Date() >= end || cancelled() || Task.isCancelled { return nil }
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(look * 1_000_000_000))
         }
     }
 }
@@ -184,6 +231,7 @@ public final class Locked<T>: @unchecked Sendable {
 public final class Sender: @unchecked Sendable {
     public typealias Send = ([UInt8]) async throws -> Void
     let send: Send
+    let sendAhead: Send?                      // sends without waiting for a confirmation: runAhead
     public let answers = AnswerQueue<Transfer.Answer>()
     private let _done = Locked(0), _total = Locked(0), _cancelled = Locked(false), _stats = Locked(TransferStats())
     public private(set) var done: Int { get { _done.value } set { _done.value = newValue } }
@@ -193,11 +241,16 @@ public final class Sender: @unchecked Sendable {
     public var timeoutData = Transfer.timeoutData
     public var timeoutEnd = Transfer.timeoutEnd
     public var timeoutStart = Transfer.timeoutStart
+    var aheadWait = Transfer.aheadWait, aheadSettle = Transfer.aheadSettle
 
     /// Added to "no answer": the page Ld must stay shown.  runBoot clears it (the bootloader shows -IAP-).
     private let _hint = Locked(" (is \"Ld-bt\" still shown on the meter?)")
 
-    public init(send: @escaping Send) { self.send = send }
+    /// `sendAhead` only with our own Bluetooth module firmware (BluetoothModule.own): several packets on the way at a time.
+    public init(send: @escaping Send, sendAhead: Send? = nil) {
+        self.send = send
+        self.sendAhead = sendAhead
+    }
 
     /// Send `pkt` until the answer with `seq` comes, `Transfer.retries` times at most.  `isEnd`: the packet is END, whose
     /// missing answer throws a TransferError with noEndAnswer; a send that fails after END went out once is the meter's
@@ -265,11 +318,49 @@ public final class Sender: @unchecked Sendable {
         if status != 0 { throw TransferError("leave page Ld: \(Transfer.text(Transfer.statusText, status))") }
     }
 
+    /// The DATA packets from `first` on with up to Transfer.aheadPackets on the way (our module firmware: it loses nothing
+    /// and confirms no single write); `slow`: Transfer.cardWrites.  Returns the number of the first packet the meter has
+    /// not confirmed: all of them, or at the first missing, damaged or refused one.
+    private func runAhead(_ pkts: [[UInt8]], _ first: Int, _ slow: Set<Int>, _ go: Send) async throws -> Int {
+        answers.clear()
+        var acked = first, sent = first
+        while acked < pkts.count {
+            while sent < pkts.count && sent - acked < Transfer.aheadPackets && !(acked..<sent).contains(where: slow.contains) {
+                try await go(pkts[sent])
+                stats.sends += 1
+                sent += 1
+            }
+            let wait = (acked..<sent).contains(where: slow.contains) ? timeoutData : aheadWait
+            let t = monoNow()
+            let got = await answers.get(timeout: wait, look: 0.002, cancelled: { self.cancelled })
+            if cancelled { throw TransferError("cancelled") }
+            guard let a = got else {
+                stats.timeouts += 1
+                stats.waited += wait
+                break
+            }
+            stats.slowest = max(stats.slowest, monoNow() - t)
+            if a.status == 1 || a.status == 2 {
+                if a.status == 1 { stats.crcWrong += 1 } else { stats.resync += 1 }
+                break
+            }
+            if a.status != 0 { throw TransferError("packet \(a.seq): \(Transfer.text(Transfer.statusText, a.status))") }
+            if a.seq >= acked && a.seq < sent {            // the meter takes them in order only: an answer confirms the
+                acked = a.seq + 1                          // ones before it too
+                done = min(total, acked * Transfer.maxPayload)
+            } else {
+                stats.stray += 1
+            }
+        }
+        if acked < pkts.count { try await Task.sleep(nanoseconds: UInt64(aheadSettle * 1_000_000_000)) }
+        return acked
+    }
+
     /// Send `data` as EEVBlog.bin, or with kind 1 as the first-install file of the two-part bootloader; `deflate`
     /// given (F-1.32 on): as the packed stream.  Returns the card sessions the meter had to repeat.
     public func run(_ data: [UInt8], kind: UInt8? = nil, deflate: Transfer.Deflate? = nil) async throws -> Int {
         let packed = deflate != nil
-        let stream = packed ? Transfer.packStream(data, deflate: deflate) : data
+        let stream = packed ? Transfer.packStream(data, deflate: deflate, blank: sendAhead != nil) : data
         let pkts = Transfer.dataPackets(stream)
         total = stream.count
         done = 0
@@ -285,8 +376,14 @@ public final class Sender: @unchecked Sendable {
         var (status, _) = try await ask(Transfer.packet(Transfer.tStart, 0, start), 0, timeout: timeoutData)
         stats.startAnswered = Date().timeIntervalSince(t)
         if status != 0 { throw TransferError("START: \(Transfer.text(Transfer.statusText, status))") }
-        var n = 0
+        var n = 0, losses = 0
+        let slow = sendAhead == nil ? [] : Transfer.cardWrites(stream, size: data.count, packed: packed)
         while n < pkts.count {
+            if let go = sendAhead, losses < Transfer.aheadLosses {
+                n = try await runAhead(pkts, n, slow, go)
+                if n == pkts.count { break }
+                losses += 1                                // the packet it stopped at, by itself, then ahead again
+            }
             let (s, next) = try await ask(pkts[n], n, timeout: timeoutData)
             if s == 2 {
                 stats.resync += 1
@@ -315,7 +412,8 @@ public final class Sender: @unchecked Sendable {
         return Version(a.next >> 8, (a.next >> 4) & 0xF, a.next & 0xF)
     }
 
-    /// The bootloader's update protocol: START (erase, then answer), DATA with two packets in flight, END (the meter
+    /// The bootloader's update protocol: START (erase, then answer), DATA with two packets in flight (with our module
+    /// firmware, `sendAhead` given: Transfer.bootAheadPackets, sent without confirmation), END (the meter
     /// checks the flash and restarts half a second after its answer).  The DATA wait follows the measured answer
     /// times as TCP's does (RFC 6298), Karn's rule for packets sent again.
     public func runBoot(_ data: [UInt8], kind: UInt8 = Transfer.kindFirmware, version: Int? = nil,
@@ -342,12 +440,14 @@ public final class Sender: @unchecked Sendable {
         var srtt: Double?, rttvar = 0.0
         var rto = timeoutData
         var resent = 0
+        let window = sendAhead != nil ? Transfer.bootAheadPackets : 2
+        let put = sendAhead ?? send
         while acked < pkts.count {
             answers.clear()
             var nextSend = acked, inflight = 0, stalled = false
             while acked < pkts.count && !stalled {
-                while inflight < 2 && nextSend < pkts.count {
-                    try await send(pkts[nextSend])
+                while inflight < window && nextSend < pkts.count {
+                    try await put(pkts[nextSend])
                     stats.sends += 1
                     nextSend += 1
                     inflight += 1

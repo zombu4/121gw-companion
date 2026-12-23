@@ -2,7 +2,10 @@
 //
 // The meter's Bluetooth module carries the USART2 byte stream on one characteristic: notifications bring the meter's
 // bytes, writes (with response) deliver bytes to it.  Everything here runs on the main queue (the data rate is at most
-// a few hundred bytes a second), so the controller reads and calls it without locks.
+// a few thousand bytes a second), so the controller reads and calls it without locks.
+//
+// Our own firmware of the old module (BluetoothModule.own, known by a service only it has) loses no write, so packets go
+// to it in writes without response; only the last piece is confirmed, and none with confirm: false.
 //
 // States: idle, scanning, connecting, connected, lost (the meter went away, e.g. auto power-off; the link searches again
 // by itself while `want` is set).  The meter accepts one connection at a time: no other Bluetooth app may hold it.
@@ -33,6 +36,8 @@ struct LinkStatistics {
     var rssi: [(Int, Int?)] = []               // (connection number, dBm) at discovery
     var connections = 0
     var mtu: Int?
+    var ownModule = false                      // the last connection's module has BluetoothModule.ownService
+    var moduleVersion: String?                 // our module's version (BluetoothModule.moduleVersion), nil: not read
     var disconnects: [(Date, Bool, String)] = []
     var disconnectCount = 0
 
@@ -62,6 +67,8 @@ enum LinkError: LocalizedError {
 final class MeterLink: NSObject, ObservableObject {
     static let service = CBUUID(string: "0bd51666-e7cb-469b-8e4d-2742f1ba77cc")
     static let characteristic = CBUUID(string: "e7add780-b042-4876-aae1-112855353cc1")
+    static let ownService = CBUUID(string: BluetoothModule.ownService)
+    static let ownState = CBUUID(string: BluetoothModule.ownState)
     static let scanSeconds = 6.0
     static let writeWait = 5.0
     static let retrySeconds = 3.0
@@ -124,6 +131,9 @@ final class MeterLink: NSObject, ObservableObject {
         l2Snapshot.update { $0.damaged = st.lost + st.partial }
     }
 
+    /// rxBytes for Card.chunksAhead, which runs off the main actor.
+    nonisolated let received = Locked(0)
+
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var dataChar: CBCharacteristic?
@@ -132,13 +142,14 @@ final class MeterLink: NSObject, ObservableObject {
     private var lostOnce = false
     private var misses = 0
 
-    // one write with response at a time; each bounded by writeWait
+    // one packet at a time, bounded by writeWait: `fast` pieces without response, then `last` with response
     private struct PendingWrite {
-        let data: Data
+        var fast: [Data]
+        let last: Data?
         let started: Date
         let done: CheckedContinuation<Void, Error>
     }
-    private var writeQueue: [(Data, CheckedContinuation<Void, Error>)] = []
+    private var writeQueue: [([UInt8], Bool, CheckedContinuation<Void, Error>)] = []
     private var inFlight: PendingWrite?
     private var writeTimer: Task<Void, Never>?
 
@@ -149,6 +160,10 @@ final class MeterLink: NSObject, ObservableObject {
     }
 
     var mtu: Int? { stats.mtu }
+    /// The Bluetooth module of this connection; nil when the phone gave no MTU.
+    var module: BluetoothModule? { BluetoothModule(mtu: stats.mtu, own: stats.ownModule) }
+    /// Our own module firmware, whose data characteristic takes writes without response.
+    var fastWrite: Bool { stats.ownModule && dataChar?.properties.contains(.writeWithoutResponse) == true }
 
     // MARK: interface
 
@@ -167,11 +182,12 @@ final class MeterLink: NSObject, ObservableObject {
         set(.idle)
     }
 
-    /// Write bytes to the meter (with response); throws when not connected, when the write fails or is not confirmed.
-    func send(_ bytes: [UInt8]) async throws {
+    /// Write bytes to the meter; throws when not connected, when the write fails or is not confirmed.  confirm: false
+    /// (only with fastWrite, else as true): returns when the phone has taken the bytes.
+    func send(_ bytes: [UInt8], confirm: Bool = true) async throws {
         guard state == .connected, peripheral != nil, dataChar != nil else { throw LinkError.notConnected }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            writeQueue.append((Data(bytes), c))
+            writeQueue.append((bytes, confirm, c))
             pumpWrites()
         }
     }
@@ -288,6 +304,7 @@ final class MeterLink: NSObject, ObservableObject {
         }
         lastNotification = t
         rxBytes += n
+        received.value = rxBytes
         l2Idle?.cancel()
         l2Idle = nil
         guard link2Expected else {
@@ -331,11 +348,27 @@ final class MeterLink: NSObject, ObservableObject {
             failWrites(LinkError.notConnected)
             return
         }
-        let (data, cont) = writeQueue.removeFirst()
-        inFlight = PendingWrite(data: data, started: Date(), done: cont)
+        let (bytes, confirm, cont) = writeQueue.removeFirst()
+        var fast: [Data] = [], last: Data? = Data(bytes)
+        if fastWrite {
+            fast = BluetoothModule.pieces(bytes, of: max(20, p.maximumWriteValueLength(for: .withoutResponse))).map { Data($0) }
+            last = confirm ? fast.popLast() : nil
+        }
+        inFlight = PendingWrite(fast: fast, last: last, started: Date(), done: cont)
         lastWrite = Date()
-        p.writeValue(data, for: c, type: .withResponse)
         writeTimer = after(Self.writeWait) { [weak self] in self?.finishWrite(LinkError.timeout) }
+        writePieces(p, c)
+    }
+
+    /// The pieces the phone takes now; it says when it takes more (peripheralIsReady).
+    private func writePieces(_ p: CBPeripheral, _ c: CBCharacteristic) {
+        while let piece = inFlight?.fast.first {
+            guard p.canSendWriteWithoutResponse else { return }
+            inFlight?.fast.removeFirst()
+            p.writeValue(piece, for: c, type: .withoutResponse)
+        }
+        guard let w = inFlight else { return }
+        if let last = w.last { p.writeValue(last, for: c, type: .withResponse) } else { finishWrite(nil) }
     }
 
     private func finishWrite(_ error: Error?) {
@@ -372,7 +405,7 @@ final class MeterLink: NSObject, ObservableObject {
         }
         let q = writeQueue
         writeQueue = []
-        for (_, c) in q { c.resume(throwing: e) }
+        for (_, _, c) in q { c.resume(throwing: e) }
     }
 }
 
@@ -417,7 +450,7 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
         MainActor.assumeIsolated {
             guard p == peripheral else { return }
-            p.discoverServices([Self.service])
+            p.discoverServices([Self.service, Self.ownService])
         }
     }
 
@@ -457,12 +490,20 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
                 if p == peripheral { central.cancelPeripheralConnection(p) }
                 return
             }
+            stats.moduleVersion = nil                   // a version never spans two connections
             p.discoverCharacteristics([Self.characteristic], for: s)
+            if let own = p.services?.first(where: { $0.uuid == Self.ownService }) {
+                p.discoverCharacteristics([Self.ownState], for: own)        // shown only, never needed
+            }
         }
     }
 
     nonisolated func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
         MainActor.assumeIsolated {
+            if s.uuid == Self.ownService {
+                if p == peripheral, let c = s.characteristics?.first(where: { $0.uuid == Self.ownState }) { p.readValue(for: c) }
+                return
+            }
             guard p == peripheral, let c = s.characteristics?.first(where: { $0.uuid == Self.characteristic }) else {
                 if p == peripheral { central.cancelPeripheralConnection(p) }
                 return
@@ -487,11 +528,13 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             l2Snapshot.value = (expected: link2Expected, damaged: 0, lastRx: 0.0)   // E1h: a new decoder counts from 0
             link2Expected = true
             rxBytes = 0
+            received.value = 0
             plainStatus = 0
             lastNotification = nil
             deviceID = p.identifier
             // ATT MTU = the largest write without response + 3 (the old BLE112 gives 23, the BGM220S 247)
             stats.mtu = p.maximumWriteValueLength(for: .withoutResponse) + 3
+            stats.ownModule = p.services?.contains(where: { $0.uuid == Self.ownService }) == true
             stats.connections += 1
             set(.connected, deviceName ?? "121GW")
         }
@@ -502,7 +545,18 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         let t = Date()
         MainActor.assumeIsolated {
             guard p == peripheral, error == nil, !bytes.isEmpty else { return }
+            if c.uuid == Self.ownState {
+                stats.moduleVersion = BluetoothModule.moduleVersion(bytes)
+                return
+            }
             received(bytes, at: t)
+        }
+    }
+
+    nonisolated func peripheralIsReady(toSendWriteWithoutResponse p: CBPeripheral) {
+        MainActor.assumeIsolated {
+            guard p == peripheral, let c = dataChar, inFlight?.fast.isEmpty == false else { return }
+            writePieces(p, c)
         }
     }
 

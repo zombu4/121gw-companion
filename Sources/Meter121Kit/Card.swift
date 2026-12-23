@@ -187,6 +187,8 @@ public final class CardClient: @unchecked Sendable {
     private let _cancelled = Locked(false)
     public var cancelled: Bool { get { _cancelled.value } set { _cancelled.value = newValue } }   // set by the page
     public var blockTime = 0.0               // link 2: seconds of one block at the pace; 0 without link 2
+    /// Bytes received on this connection (Card.chunksAhead).
+    public var received: @Sendable () -> Int = { 0 }
     /// E1h (the app's card operations only): (damaged link 2 blocks so far, last notification time on monoNow()).
     public var damage: (@Sendable () -> (Int, Double))?
 
@@ -277,12 +279,21 @@ public final class Card {
     public static let carefulSizes = [16, 32, 64, 128], carefulStart = 32, carefulGrow = 4
     public static let carefulWaitRTT = 3.0, carefulWaitMin = 0.5, carefulWaitStart = 2.0, carefulRTTKeep = 8
     public static let probeWait = 3.0
+    public static let aheadBytes = 180           // chunksAhead: so much of an answer is here when the next is asked for
+    public static let aheadHeld = 1              // the same with our module offering an MTU over 23: it holds a request
+                                                 // until the meter has sent its last byte (ble-module src/uart.c)
+    static let aheadLook = 0.004                 // s between two looks at the bytes that came
+    static let aheadLosses = 5                   // so often an early request goes wrong before a card operation stops them
 
     /// Unpack a raw deflate stream to exactly n bytes, nil otherwise (the app passes the Compression framework's).
     public typealias Inflate = ([UInt8], Int) -> [UInt8]?
 
     let c: CardClient
     let careful: Bool
+    private var ahead: Bool
+    let aheadBytes: Int
+    private var losses = 0
+    var aheadWait = 1.0                          // s without an expected answer: the missing pieces one by one
     /// true: READZ (F-1.32 on); false: READ; nil: not known, the first read asks READZ once.
     public private(set) var packed: Bool?
     let inflate: Inflate?
@@ -290,11 +301,18 @@ public final class Card {
     private var rtts: [Double] = []
     private var most = Card.carefulListMax
     public private(set) var carefulStats = CarefulStats()
-    public private(set) var packedStats = (read: 0, fetched: 0)
+    /// plain: READZ windows that never unpacked to their CRC-32 and were read plain (ZF-5).
+    public private(set) var packedStats = (read: 0, fetched: 0, plain: 0)
 
-    public init(client: CardClient, careful: Bool = false, packed: Bool? = false, inflate: Inflate? = nil) {
+    /// `careful`: the old module with its original firmware; `ahead`: the old module with our own firmware
+    /// (BluetoothModule), which loses nothing: chunksAhead, the next piece asked for when `aheadBytes` of the answer
+    /// before it are here (BluetoothModule.aheadBytes).
+    public init(client: CardClient, careful: Bool = false, packed: Bool? = false, ahead: Bool = false,
+                aheadBytes: Int = Card.aheadBytes, inflate: Inflate? = nil) {
         c = client
         self.careful = careful
+        self.ahead = ahead
+        self.aheadBytes = aheadBytes
         self.packed = inflate == nil ? false : packed
         self.inflate = inflate
     }
@@ -392,8 +410,13 @@ public final class Card {
         if careful { return try await carefulChunks(n) }
         var buf: [UInt8] = []
         let size = CardProtocol.chunk
+        let early = ahead ? try await chunksAhead(n) : [:]
         for idx in 0..<((n + size - 1) / size) {
             let want = min(size, n - idx * size)
+            if let data = early[idx] {
+                buf += data
+                continue
+            }
             var got = false
             for _ in 0..<Self.chunkRetries {
                 let status: Int, field: Int, data: [UInt8]
@@ -413,6 +436,45 @@ public final class Card {
             if !got { throw CardError("chunk \(idx) did not arrive") }
         }
         return buf
+    }
+
+    /// The staged pieces with our module firmware, each asked for when aheadBytes of the answer before it are here.  The
+    /// meter answers a request at once and drops an answer that finds its queue still holding the one before (121GW
+    /// firmware ble/usart.s ble_tx_queue_put): with Card.aheadBytes the meter has sent all of the answer by then and only
+    /// the module still holds the rest; with Card.aheadHeld (our module offering an MTU over 23) the module holds the
+    /// request until the meter has sent its last byte.  Ends at the first piece that does not come or is wrong (chunks asks for the missing ones one by one); after
+    /// aheadLosses of them no more pieces are asked for early.
+    private func chunksAhead(_ n: Int) async throws -> [Int: [UInt8]] {
+        let size = CardProtocol.chunk, count = (n + size - 1) / size
+        var got: [Int: [UInt8]] = [:], waiting: [Int: Int] = [:], idx = 0
+        c.answers.clear()
+        var base = c.received()                            // bytes from the meter before the answer that comes now
+        var end = monoNow() + aheadWait
+        while got.count < count {
+            if c.cancelled { throw CardError("cancelled") }
+            if idx < count && (waiting.isEmpty || waiting.count == 1 && c.received() - base >= aheadBytes) {
+                c.seq = (c.seq + 1) & 0xFFFF
+                waiting[c.seq] = idx
+                try await c.send(Transfer.packet(CardProtocol.tChunk, c.seq, CardProtocol.chunkRequest(idx)))
+                idx += 1
+            }
+            if let f = await c.answers.get(timeout: Self.aheadLook, look: Self.aheadLook / 2),
+               let a = CardProtocol.parseAnswer(f), let at = waiting.removeValue(forKey: a.seq) {
+                if a.status == 0 && a.field == at && a.data.count == min(size, n - at * size) {
+                    got[at] = a.data
+                    base += CardProtocol.answerHead + a.data.count
+                    end = monoNow() + aheadWait
+                    continue
+                }
+                end = 0
+            }
+            if monoNow() >= end {
+                losses += 1
+                ahead = losses < Self.aheadLosses
+                break
+            }
+        }
+        return got
     }
 
     private func carefulChunks(_ n: Int) async throws -> [UInt8] {
@@ -481,10 +543,16 @@ public final class Card {
     }
 
     /// Up to `length` (<= window) bytes of the file from `offset`, checked against the CRC-32 the meter gave.
+    /// A READZ window that does not unpack to its CRC-32 in windowTries stagings is read plain (READ + CHUNK): firmware
+    /// F-1.32 .. F-1.46 built the fixed deflate code of literals 144..255 from 286 lengths instead of 288 (ZF-1).
     public func readWindow(_ name: String, _ offset: Int, _ length: Int) async throws -> [UInt8] {
         precondition(length > 0 && length <= window, "window length 1..\(window)")
         if packed == nil { try await probePacked(name, offset, length) }
-        if packed == true { return try await readWindowZ(name, offset, length) }
+        if packed == true {
+            if let data = try await readWindowZ(name, offset, length) { return data }
+            packedStats.plain += 1
+            if c.cancelled { throw CardError("cancelled") }        // a cancel during the stagings sends no READ
+        }
         for _ in 0..<Self.windowTries {
             let (field, d) = try await c.ok(CardProtocol.tRead, CardProtocol.readRequest(name, offset, length))
             let (n, crc) = try CardProtocol.parseRead(field, d)
@@ -498,7 +566,8 @@ public final class Card {
         throw CardError("CRC-32 of \(name) at offset \(offset) did not match after \(Self.windowTries) tries")
     }
 
-    private func readWindowZ(_ name: String, _ offset: Int, _ length: Int) async throws -> [UInt8] {
+    /// The window unpacked and checked, or nil when windowTries stagings never matched its CRC-32.
+    private func readWindowZ(_ name: String, _ offset: Int, _ length: Int) async throws -> [UInt8]? {
         for _ in 0..<Self.windowTries {
             let (field, d) = try await c.ok(CardProtocol.tReadZ, CardProtocol.readRequest(name, offset, length))
             let z = try CardProtocol.parseReadZ(field, d)
@@ -514,7 +583,7 @@ public final class Card {
                 }
             }
         }
-        throw CardError("CRC-32 of \(name) at offset \(offset) did not match after \(Self.windowTries) tries")
+        return nil
     }
 
     /// Read `size` bytes of the file through `write` in checked windows; progress(done) after each.

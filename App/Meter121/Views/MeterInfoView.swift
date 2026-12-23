@@ -86,7 +86,8 @@ struct MeterInfoView: View {
             Caption("Link")
             VStack(spacing: 0) {
                 ValueRow(label: "Meter", value: link.deviceName ?? "—")
-                ValueRow(label: "MTU", value: link.mtu.map { "\($0)" + ($0 == carefulMTU ? " (old BLE112 module)" : "") } ?? "—")
+                ValueRow(label: "MTU", value: link.mtu.map(String.init) ?? "—")
+                ValueRow(label: "Bluetooth module", value: link.module?.text(version: link.stats.moduleVersion) ?? "—")
                 ValueRow(label: "Readings", value: meter.framesPerSecond.map { String(format: "%.1f / s", $0) } ?? "—")
                 ValueRow(label: "Link 2", value: meter.l2c.on ? String(format: "on, %.1f blocks / s", MeterController.blocksPerSecond(meter.l2c.pace)) :
                     meter.link2Supported ? "asked for" : "not used")

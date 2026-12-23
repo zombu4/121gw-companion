@@ -51,11 +51,13 @@ extension MeterController {
     func cardClient() -> CardClient {
         let c = CardClient(send: { [link] in try await link.send($0) }, answers: extAnswers)
         c.blockTime = l2BlockTime
+        c.received = { [link] in link.received.value }
         return c
     }
 
     private func newCard(_ c: CardClient) -> Card {
-        Card(client: c, careful: smallPieces, packed: packedCard, inflate: Zip.inflate)
+        Card(client: c, careful: smallPieces, packed: packedCard, ahead: link.module == .own,
+             aheadBytes: BluetoothModule.aheadBytes(mtu: link.mtu), inflate: Zip.inflate)
     }
 
     /// Run a card operation in the background of the page: one at a time, its progress and result in `card`.

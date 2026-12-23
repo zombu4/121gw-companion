@@ -90,3 +90,60 @@ public extension Version {
 
 /// The old Bluegiga BLE112 module negotiates only the minimum ATT MTU (the BGM220S: 247).
 public let carefulMTU = 23
+
+/// The Bluetooth module of a connection.
+public enum BluetoothModule: Equatable, Sendable {
+    case new                 // BGM220S of the new meter revision
+    case old                 // BLE112 of the old revision with its original firmware: careful mode, link 2
+    case own                 // BLE112 of the old revision with our own firmware: fast, never careful mode or link 2
+
+    /// Only our own firmware of the BLE112 has this service.
+    public static let ownService = "a1210001-5f2e-4b0a-9d61-7c3a86e2f410"
+    /// Its state: format, causes, counters, from format 2 the version (ble-module src/att.c load_state).
+    public static let ownState = "a1210002-5f2e-4b0a-9d61-7c3a86e2f410"
+
+    /// The version "M-x.yz" at the end of our module's state (format 2), "" for a module firmware from before the
+    /// version numbers (format 1), nil when the state cannot be read (as the companion's link.module_version).
+    public static func moduleVersion(_ state: [UInt8]) -> String? {
+        guard let format = state.first else { return nil }
+        if format == 1 { return "" }
+        guard format == 2, state.count >= 8 else { return nil }
+        let at = 8 + 2 * Int(state[7])
+        guard state.count >= at + 6 else { return nil }
+        let text = String(decoding: state[at..<at + 6], as: UTF8.self)
+        return text.hasPrefix("M-") ? text : nil
+    }
+
+    /// The module with our firmware's version, as shown: "…, M-1.00"; "…, before M-1.00" for format 1.
+    public func text(version: String?) -> String {
+        guard self == .own, let version else { return text }
+        return text + (version.isEmpty ? ", before M-1.00" : ", " + version)
+    }
+
+    public var text: String {
+        switch self {
+        case .new: "BGM220S (new revision)"
+        case .old: "BLE112 (old revision)"
+        case .own: "BLE112 (old revision) with our module firmware"
+        }
+    }
+
+    /// nil: the Bluetooth stack gave no MTU.
+    public init?(mtu: Int?, own: Bool) {
+        if own { self = .own; return }
+        guard let mtu else { return nil }
+        self = mtu == carefulMTU ? .old : .new
+    }
+
+    /// Bytes of an answer that are here when the next card piece is asked for with our module (Card.chunksAhead): an MTU
+    /// over 23 is offered by our module only at 115200 and only with the hold of a request until the meter is quiet
+    /// (ble-module src/att.c, src/uart.c), so the next piece goes at the first bytes; else at Card.aheadBytes.
+    public static func aheadBytes(mtu: Int?) -> Int {
+        (mtu ?? 0) > carefulMTU ? Card.aheadHeld : Card.aheadBytes
+    }
+
+    /// The bytes of a packet for writes of at most `size` bytes each.
+    public static func pieces(_ data: [UInt8], of size: Int) -> [[UInt8]] {
+        stride(from: 0, to: data.count, by: size).map { Array(data[$0..<min($0 + size, data.count)]) }
+    }
+}

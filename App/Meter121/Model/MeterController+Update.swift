@@ -222,7 +222,7 @@ extension MeterController {
                                   what: "it starts \(p.text)")
             update.message = ""
         } else {
-            let s = Sender { [link] in try await link.send($0) }
+            let s = newSender()
             updateSender = s
             try await waitLd(s)
             let deflate: Transfer.Deflate? = has(.packed) ? Zip.deflate : nil
@@ -251,12 +251,16 @@ extension MeterController {
             first = files.install
             boot = files.image
         }
-        if bootloader == "EEV" {
+        // F-1.49 and newer write a release's bootloader into the free slot themselves (firmware ble/bft.s bft_install,
+        // 2026-12-23): over the open link at the module's speed, without the bootloader's update mode (B-1.18 and older
+        // listen at 19200 only).  A file of your own (no install file) still goes through update mode.
+        let viaFirmware = bootloader == "EEV" || (first != nil && (versionNumber.map { $0 >= Version(1, 4, 9) } ?? false))
+        if viaFirmware {
             guard let first else { throw TransferError("a bootloader file of your own is not sent to EEVblog's bootloader") }
-            guard let v = versionNumber, v >= Version(1, 0, 3) else {
+            guard bootloader != "EEV" || (versionNumber.map { $0 >= Version(1, 0, 3) } ?? false) else {
                 throw TransferError("the first bootloader install needs firmware F-1.03 or newer on the meter: update the firmware first")
             }
-            let s = Sender { [link] in try await link.send($0) }
+            let s = newSender()
             updateSender = s
             try await waitLd(s)
             let deflate: Transfer.Deflate? = has(.packed) ? Zip.deflate : nil
@@ -360,7 +364,7 @@ extension MeterController {
     /// Send `data` to the bootloader in update mode.  Returns nil, or the error when END went out and its answer did not
     /// come (the caller decides by the meter's report after the restart); other errors are thrown.
     private func bootSend(_ data: [UInt8], kind: UInt8, version: Int?, text: String) async throws -> TransferError? {
-        let s = Sender { [link] in try await link.send($0) }
+        let s = newSender()                           // our module firmware: packets sent ahead, as on page Ld
         updateSender = s
         let packed = Version(meterText: bootloader, prefix: "B").map { $0 >= Version.packedBootloader } ?? false
         do {

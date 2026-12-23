@@ -53,6 +53,14 @@ What's new in 1.3.3:
 > Bluetooth module): card data now comes in small pieces that shrink after a lost one and grow again after good ones,
 > and each request waits only as long as its own answer takes.
 
+What's new in 1.3.5:
+
+> The app now also knows a 121GW with the old Bluetooth module that runs the open module firmware, and moves files to
+> and from the meter's SD card faster there, firmware updates too. Meters with the original Bluetooth firmware and
+> meters with the newer module work as before. The Meter page and the problem report name the Bluetooth module and the
+> version of the open module firmware. A packed part of a card file
+> that never unpacks correctly (firmware F-1.32 to F-1.46) is read unpacked instead of stopping the download.
+
 What's new in 1.3.4:
 
 > No more walking the meter to page Ld by hand: with firmware F-1.33 or newer the app shows page Ld itself for each

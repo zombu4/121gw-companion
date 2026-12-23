@@ -145,8 +145,9 @@ final class MeterController: ObservableObject {
     func has(_ f: Feature) -> Bool { versionNumber?.has(f) ?? false }
     var stale: Bool { lastFrameAt.map { Date().timeIntervalSince($0) > Self.staleAfter } ?? true }
 
-    /// The old BLE112 module (MTU 23) with firmware that knows careful mode (F-1.19 on).
-    var carefulWanted: Bool { link.mtu == carefulMTU && has(.careful) }
+    /// The old BLE112 module with its original firmware, and meter firmware that knows careful mode (F-1.19 on).  Never
+    /// with our own module firmware: it loses nothing and runs at full speed.
+    var carefulWanted: Bool { link.module == .old && has(.careful) }
     var link2Supported: Bool { carefulWanted && has(.link2) }
 
     var link2Note: String? {
@@ -364,6 +365,13 @@ final class MeterController: ObservableObject {
         return try? await s.bootVersion()
     }
 
+    /// The sender for page Ld; with our own module firmware several packets are on the way at a time.
+    func newSender() -> Sender {
+        let link = self.link
+        return Sender(send: { try await link.send($0) },
+                      sendAhead: link.fastWrite ? { try await link.send($0, confirm: false) } : nil)
+    }
+
     // MARK: exclusive use of the link (companion _ops)
 
     enum OpsError: LocalizedError {
@@ -393,7 +401,7 @@ final class MeterController: ObservableObject {
         if needDesk && !desk && !opens { throw OpsError.refused("show the SETUP page Ld on the meter first (Bluetooth on, logging off)") }
         opsBusy = what
         busyText = what
-        let s = Sender { [link] in try await link.send($0) }
+        let s = newSender()
         sender = s
         extAnswers.clear()
         defer {
@@ -601,7 +609,10 @@ final class MeterController: ObservableObject {
     static func blocksPerSecond(_ idx: Int) -> Double { 1.0 / (Double(paceTicks[idx]) * Link2Block.tick) }
 
     private func link2Connect() async {
-        guard link2Supported else { return }
+        guard link2Supported else {
+            if link.module == .own && link.link2.locked { await link2End() }
+            return
+        }
         let idx = paceSaved() ?? Self.paceStart
         do {
             let failed = try await ops("link 2", needDesk: false, wait: 2.5) { _ -> String? in
@@ -629,6 +640,26 @@ final class MeterController: ObservableObject {
         }
         l2c = Link2Control(on: true, pace: idx, clean: 0, window: nil)
         event(String(format: "link 2 on: readings in blocks with repair bytes, %.1f blocks a second", Self.blocksPerSecond(idx)))
+    }
+
+    /// The meter still sends link 2 blocks from an earlier connection, but our own module firmware needs none: 0xFD ends
+    /// them (ble/link2.s l2_off) and the readings come plain.
+    private func link2End() async {
+        do {
+            let ended = try await ops("link 2 off", needDesk: false, wait: 2.5) { _ -> Bool? in
+                if self.desk { return nil }                 // page Ld takes every byte: 0xFD would not end the blocks
+                let seen = self.link.plainStatus
+                try await self.link.send(Frames.heartbeatOff)
+                await self.waitFor(3.0) { self.link.plainStatus != seen }
+                return self.link.plainStatus != seen
+            }
+            guard let ended else { return }
+            if ended { link.link2Expected = false }
+            event(ended ? "link 2 of an earlier connection ended"
+                        : "link 2 of an earlier connection: no plain reading after 0xFD")
+        } catch {
+            event("link 2 of an earlier connection not ended: \(error.localizedDescription)")
+        }
     }
 
     private func paceChange(_ newIdx: Int, _ why: String) async throws {
