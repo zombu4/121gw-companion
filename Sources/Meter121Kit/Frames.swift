@@ -9,6 +9,7 @@
 //     F7     7       bootloader version answer (F-1.03 on)  XOR of all 7 bytes = 0
 //     F9     20      extended link diagnosis (F-1.15 on)    XOR of all 20 bytes = 0
 //     FA     20      clock measurement (F-1.17 on)          XOR of all 20 bytes = 0
+//     FB     3       answer to key code 0xBD: FB 01 FA    XOR of the 3 bytes = 0
 //     B5 5B  8+n     answer of the file transfer (2.10)     CRC-16/CCITT-FALSE
 //
 // Bytes inside a binary frame can equal a start byte, so a frame is taken only when its whole length is present and its
@@ -18,6 +19,7 @@ import Foundation
 
 public enum FrameKind: String, Sendable {
     case status, keyEcho, clockEcho, version, blVersion, xdiag, mclock, bft
+    case follow                 // FB 01 FA: the meter follows the module's settings and writes its firmware
 }
 
 public struct Frame: Equatable, Sendable {
@@ -30,6 +32,7 @@ public enum Frames {
     public static let statusLength = 19
     public static let xdiagLength = 20
     public static let mclockLength = 20
+    public static let followLength = 3
     public static let mclockNominalHz = 4_194_304          // MSI range 6, the meter's run clock (sys/msical.s)
     public static let mclockBaud = 19_200                  // the meter's serial line to its Bluetooth module
     public static let damagedKeep = 20                     // skipped runs kept
@@ -248,6 +251,10 @@ public final class Reassembler {
             return fixed(Frames.xdiagLength, .xdiag) { Frames.xor(b.prefix(Frames.xdiagLength)) == 0 }
         case 0xFA:
             return fixed(Frames.mclockLength, .mclock) { Frames.xor(b.prefix(Frames.mclockLength)) == 0 }
+        case 0xFB:
+            return fixed(Frames.followLength, .follow) {
+                b[i0 + 1] == 0x01 && Frames.xor(b.prefix(Frames.followLength)) == 0
+            }
         case 0xF4:
             return fixed(5, .keyEcho) {
                 guard let p1 = Frames.pair(b, 1), let p2 = Frames.pair(b, 3) else { return false }

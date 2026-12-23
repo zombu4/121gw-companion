@@ -32,6 +32,9 @@ public enum Transfer {
     public static let rtoMin = 1.0
     public static let retries = 8
     public static let kindFirmware: UInt8 = 0, kindInstall: UInt8 = 1, kindBootloader: UInt8 = 2
+    /// Page Ld START kind for a module firmware file (0:BLEF.BIN; BLE_BAUD_PROBE = 1 only).  Not the update mode's
+    /// kindBootloader, which has the same number on another link state.
+    public static let kindModule: UInt8 = 2
     public static let bootVersionIndex: UInt8 = 0x80
 
     public static let statusText: [Int: String] = [

@@ -164,6 +164,11 @@ extension MeterController {
     /// what: "firmware", "bootloader" or "both" of the newest releases, or the picks of the user (METER view).
     func runUpdate(_ what: String, picks: [Releases.Kind: InstallPick] = [:]) {
         guard !update.active && !updateActive else { return }     // one update at a time, also after a quick double tap
+        if modpage.busy {
+            update.phase = .error
+            update.message = "the module page is busy: \(modpage.op)"
+            return
+        }
         updateCancelled = false
         updateActive = true
         update.phase = .downloading

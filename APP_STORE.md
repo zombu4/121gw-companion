@@ -70,3 +70,9 @@ What's new in 1.3.4:
 > F-1.31 to F-1.40 then went silent), and the app frees a meter that is stuck this way. A bootloader file of your own
 > is installed only with its version; B-0.00 is refused. The diagnosis names the card read stalls of firmware F-1.39
 > and F-1.40.
+
+What's new in 1.3.6:
+
+> A Module page for a meter whose old Bluetooth module runs the open module firmware: it shows the module's state,
+> changes its name and transmit power, and, with a meter firmware built for it, changes its speed, backs up its
+> firmware and installs or restores it through the meter. The page appears on the Meter page only for that module.

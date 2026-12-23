@@ -101,6 +101,8 @@ public enum BluetoothModule: Equatable, Sendable {
     public static let ownService = "a1210001-5f2e-4b0a-9d61-7c3a86e2f410"
     /// Its state: format, causes, counters, from format 2 the version (ble-module src/att.c load_state).
     public static let ownState = "a1210002-5f2e-4b0a-9d61-7c3a86e2f410"
+    /// Its settings: transmit power, speed, name (ble-module src/att.c H_SETTINGS).
+    public static let ownSettings = "a1210003-5f2e-4b0a-9d61-7c3a86e2f410"
 
     /// The version "M-x.yz" at the end of our module's state (format 2), "" for a module firmware from before the
     /// version numbers (format 1), nil when the state cannot be read (as the companion's link.module_version).

@@ -55,7 +55,7 @@ extension MeterController {
         return c
     }
 
-    private func newCard(_ c: CardClient) -> Card {
+    func newCard(_ c: CardClient) -> Card {
         Card(client: c, careful: smallPieces, packed: packedCard, ahead: link.module == .own,
              aheadBytes: BluetoothModule.aheadBytes(mtu: link.mtu), inflate: Zip.inflate)
     }

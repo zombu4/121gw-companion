@@ -88,6 +88,8 @@ final class MeterController: ObservableObject {
     @Published var settings = SettingsState()    // the meter's SETUP settings
     @Published var diag = DiagState()            // the transfer diagnosis
     var cardCancel: (() -> Void)?
+    @Published var modpage = ModulePageState()   // our module firmware's page (MeterController+Module.swift)
+    var followSeen = false                       // FB 01 FA, the answer to key code 0xBD
     @Published var update = UpdateState()        // firmware and bootloader updates (MeterController+Update.swift)
     var updateSender: Sender?
     var updateCancelled = false
@@ -113,7 +115,7 @@ final class MeterController: ObservableObject {
     private var loops: [Task<Void, Never>] = []
     private var alive = (Date.distantPast, -1)
     private var lostSince: Date?
-    private var hbQuiet = false
+    var hbQuiet = false
     var updateActive = false                    // a firmware or bootloader update owns the link (stage 3)
 
     init() {
@@ -160,6 +162,7 @@ final class MeterController: ObservableObject {
     var lockReason: String? {
         if !connected { return "not connected to a meter" }
         if updateActive { return "a firmware or bootloader update is running" }
+        if modpage.busy { return "the module page is busy: \(modpage.op)" }
         if mode == .bootloader { return "the meter is in its update mode" }
         if !desk && !has(.meterAPI) { return "show the SETUP page Ld on the meter first (Bluetooth on, logging off)" }
         if let b = opsBusy { return "the link is busy: \(b)" }
@@ -174,6 +177,7 @@ final class MeterController: ObservableObject {
     // MARK: connection
 
     func connect(_ id: UUID? = nil) {
+        guard !modpage.away else { return }      // the module's speed change needs the meter left alone
         hbQuiet = false
         link.connect(id ?? prefs.meter)
     }
@@ -181,6 +185,7 @@ final class MeterController: ObservableObject {
     /// Disconnect by the user: the heartbeat stops, the meter's watch is switched off with one 0xFD, then the link
     /// is closed.
     func disconnect() async {
+        guard !modpage.away else { return }
         hbQuiet = true
         if connected {
             let flag = Flag()
@@ -206,6 +211,7 @@ final class MeterController: ObservableObject {
             version = nil
             mode = .unknown
             if let id = link.deviceID { prefs.meter = id }
+            moduleConnection(link.deviceID)
             if [.none, .available, .done, .error].contains(update.phase) {
                 update.phase = .none
                 update.later = false
@@ -239,6 +245,7 @@ final class MeterController: ObservableObject {
         case .blVersion: blAnswer = Frames.blVersionText(f.bytes)
         case .xdiag: xdiagFrame = f.bytes
         case .mclock: mclockFrame = f.bytes
+        case .follow: followSeen = true
         case .keyEcho:
             keyEcho = f.bytes
             if f.bytes == Frames.versionRequest { versionEcho = t }

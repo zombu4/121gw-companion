@@ -54,6 +54,11 @@ struct MeterInfoView: View {
             Hairline()
             FirmwareSection()
             Hairline()
+            if link.module == .own {
+                NavigationLink { ModuleView().toolbar(.visible, for: .navigationBar) } label: {
+                    LinkRow(title: "Module", detail: "our module firmware: state, settings, backup, install")
+                }
+            }
             NavigationLink { MeterSettingsView().toolbar(.visible, for: .navigationBar) } label: {
                 LinkRow(title: "Meter settings", detail: "the meter's SETUP settings (page Ld)")
             }

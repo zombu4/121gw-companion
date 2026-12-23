@@ -5,7 +5,8 @@
 // a few thousand bytes a second), so the controller reads and calls it without locks.
 //
 // Our own firmware of the old module (BluetoothModule.own, known by a service only it has) loses no write, so packets go
-// to it in writes without response; only the last piece is confirmed, and none with confirm: false.
+// to it in writes without response; only the last piece is confirmed, and none with confirm: false.  Its own service's
+// state and settings are read and written (with response) one request at a time: readOwn, writeOwn.
 //
 // States: idle, scanning, connecting, connected, lost (the meter went away, e.g. auto power-off; the link searches again
 // by itself while `want` is set).  The meter accepts one connection at a time: no other Bluetooth app may hold it.
@@ -51,7 +52,7 @@ struct LinkStatistics {
 }
 
 enum LinkError: LocalizedError {
-    case notConnected, writeFailed(String), timeout, cancelled
+    case notConnected, writeFailed(String), timeout, cancelled, own(String)
 
     var errorDescription: String? {
         switch self {
@@ -59,6 +60,7 @@ enum LinkError: LocalizedError {
         case let .writeFailed(why): "write failed: \(why)"
         case .timeout: "the write was not confirmed in time"
         case .cancelled: "the write was cancelled (the connection went away)"
+        case let .own(why): why
         }
     }
 }
@@ -69,6 +71,7 @@ final class MeterLink: NSObject, ObservableObject {
     static let characteristic = CBUUID(string: "e7add780-b042-4876-aae1-112855353cc1")
     static let ownService = CBUUID(string: BluetoothModule.ownService)
     static let ownState = CBUUID(string: BluetoothModule.ownState)
+    static let ownSettings = CBUUID(string: BluetoothModule.ownSettings)
     static let scanSeconds = 6.0
     static let writeWait = 5.0
     static let retrySeconds = 3.0
@@ -137,6 +140,14 @@ final class MeterLink: NSObject, ObservableObject {
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var dataChar: CBCharacteristic?
+    private var ownChars: [CBUUID: CBCharacteristic] = [:]     // state and settings of our module's own service
+    private struct OwnRequest {
+        let uuid: CBUUID
+        let write: Bool
+        let done: CheckedContinuation<[UInt8], Error>
+    }
+    private var ownRequest: OwnRequest?
+    private var ownTimer: Task<Void, Never>?
     private var scanTimer: Task<Void, Never>?
     private var retry: Task<Void, Never>?
     private var lostOnce = false
@@ -193,6 +204,50 @@ final class MeterLink: NSObject, ObservableObject {
     }
 
     func damaged() -> [(Int, [UInt8])] { reassembler.damaged() }
+
+    /// Read a characteristic of our module firmware's own service (ownState, ownSettings).
+    func readOwn(_ uuid: CBUUID) async throws -> [UInt8] { try await ownCall(uuid, nil) }
+
+    /// Write a characteristic of our module's own service with response; the module answers an ATT error for a value
+    /// it refuses, which is thrown with its code.
+    func writeOwn(_ uuid: CBUUID, _ bytes: [UInt8]) async throws { _ = try await ownCall(uuid, bytes) }
+
+    private func ownCall(_ uuid: CBUUID, _ bytes: [UInt8]?) async throws -> [UInt8] {
+        guard state == .connected else { throw LinkError.notConnected }
+        guard stats.ownModule else { throw LinkError.own("the module has no service of our module firmware") }
+        let end = Date().addingTimeInterval(Self.writeWait)
+        while (ownChars[uuid] == nil || ownRequest != nil) && state == .connected && Date() < end {
+            try? await Task.sleep(nanoseconds: 50_000_000)    // discovered shortly after the connection
+        }
+        guard state == .connected, let p = peripheral else { throw LinkError.notConnected }
+        guard let c = ownChars[uuid] else { throw LinkError.own("the module's characteristic was not found") }
+        guard ownRequest == nil else { throw LinkError.own("another request to the module is still running") }
+        return try await withCheckedThrowingContinuation { (done: CheckedContinuation<[UInt8], Error>) in
+            ownRequest = OwnRequest(uuid: uuid, write: bytes != nil, done: done)
+            ownTimer = after(Self.writeWait) { [weak self] in
+                guard let self else { return }
+                self.finishOwn(.failure(LinkError.timeout))
+                // a late answer would complete the next request, so the connection is ended
+                if let p = self.peripheral { self.central.cancelPeripheralConnection(p) }
+            }
+            if let bytes { p.writeValue(Data(bytes), for: c, type: .withResponse) } else { p.readValue(for: c) }
+        }
+    }
+
+    private func finishOwn(_ result: Result<[UInt8], Error>) {
+        ownTimer?.cancel()
+        ownTimer = nil
+        guard let r = ownRequest else { return }
+        ownRequest = nil
+        r.done.resume(with: result)
+    }
+
+    private static func ownFailure(_ what: String, _ e: Error) -> LinkError {
+        let n = e as NSError
+        guard n.domain == CBATTErrorDomain else { return .own("\(what) failed: \(e.localizedDescription)") }
+        let why = Module.attErrors[n.code] ?? e.localizedDescription
+        return .own("\(what) failed: \(why) (ATT error \(String(format: "0x%02X", n.code)))")
+    }
 
     /// Search without connecting (the meter chooser): fills `found` for scanSeconds; started when Bluetooth is on.
     @Published private(set) var browsing = false
@@ -270,6 +325,7 @@ final class MeterLink: NSObject, ObservableObject {
         }
         peripheral = nil
         dataChar = nil
+        ownChars = [:]
         failWrites(LinkError.cancelled)
     }
 
@@ -397,6 +453,7 @@ final class MeterLink: NSObject, ObservableObject {
     }
 
     private func failWrites(_ e: Error) {
+        finishOwn(.failure(e))
         writeTimer?.cancel()
         writeTimer = nil
         if let w = inFlight {
@@ -419,6 +476,7 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             } else if want {
                 peripheral = nil
                 dataChar = nil
+                ownChars = [:]
                 failWrites(LinkError.notConnected)
                 set(lostOnce ? .lost : .scanning, bluetoothText(central.state))
             }
@@ -469,6 +527,7 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             let wasConnected = state == .connected
             peripheral = nil
             dataChar = nil
+            ownChars = [:]
             failWrites(LinkError.cancelled)
             if wasConnected {
                 var why = "the Bluetooth stack reported the connection as gone"
@@ -493,7 +552,7 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             stats.moduleVersion = nil                   // a version never spans two connections
             p.discoverCharacteristics([Self.characteristic], for: s)
             if let own = p.services?.first(where: { $0.uuid == Self.ownService }) {
-                p.discoverCharacteristics([Self.ownState], for: own)        // shown only, never needed
+                p.discoverCharacteristics([Self.ownState, Self.ownSettings], for: own)   // never needed to connect
             }
         }
     }
@@ -501,7 +560,10 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor s: CBService, error: Error?) {
         MainActor.assumeIsolated {
             if s.uuid == Self.ownService {
-                if p == peripheral, let c = s.characteristics?.first(where: { $0.uuid == Self.ownState }) { p.readValue(for: c) }
+                if p == peripheral {
+                    for c in s.characteristics ?? [] { ownChars[c.uuid] = c }
+                    if let c = ownChars[Self.ownState] { p.readValue(for: c) }
+                }
                 return
             }
             guard p == peripheral, let c = s.characteristics?.first(where: { $0.uuid == Self.characteristic }) else {
@@ -544,11 +606,17 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         let bytes = c.value.map { [UInt8]($0) } ?? []
         let t = Date()
         MainActor.assumeIsolated {
-            guard p == peripheral, error == nil, !bytes.isEmpty else { return }
-            if c.uuid == Self.ownState {
-                stats.moduleVersion = BluetoothModule.moduleVersion(bytes)
+            guard p == peripheral else { return }
+            if c.uuid == Self.ownState || c.uuid == Self.ownSettings {
+                if c.uuid == Self.ownState && error == nil && !bytes.isEmpty {
+                    stats.moduleVersion = BluetoothModule.moduleVersion(bytes)
+                }
+                if let r = ownRequest, !r.write, r.uuid == c.uuid {
+                    if let error { finishOwn(.failure(Self.ownFailure("read", error))) } else { finishOwn(.success(bytes)) }
+                }
                 return
             }
+            guard error == nil, !bytes.isEmpty else { return }
             received(bytes, at: t)
         }
     }
@@ -563,6 +631,12 @@ extension MeterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func peripheral(_ p: CBPeripheral, didWriteValueFor c: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
             guard p == peripheral else { return }
+            if c.uuid == Self.ownSettings {
+                if let r = ownRequest, r.write, r.uuid == c.uuid {
+                    if let error { finishOwn(.failure(Self.ownFailure("write", error))) } else { finishOwn(.success([])) }
+                }
+                return
+            }
             finishWrite(error.map { LinkError.writeFailed($0.localizedDescription) })
         }
     }
