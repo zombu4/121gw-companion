@@ -7,7 +7,7 @@ final class FakeMeter {
     var files: [String: [UInt8]] = [:]
     var raw: [Int: Int] = [0x00F: 0, 0x010: 1, 0x011: 0, 0x013: 0, 0x014: 2, 0x015: 2, 0x016: 0, 0x017: 3, 0x01A: 12,
                            0x01B: 0, 0x01E: 1, 0x020: 0b01010, 0x021: 0, 0x022: 10, 0x028: 0, 0x029: 0, 0x02A: 100,
-                           0x02F: 15, 0x02D: 30]
+                           0x02F: 15, 0x02D: 30, 0x2D8: 0]
     var listMax = 3                         // entries per LIST page
     var loseChunks: [Int: Int] = [:]        // chunk idx -> answers lost
     var damageChunk: [Int: Int] = [:]       // chunk idx -> answers with wrong data
@@ -213,6 +213,9 @@ final class CardTests: XCTestCase {
         XCTAssertEqual(m.raw[0x020], 0b01011)
         _ = try await s.put(0x02D, 450)                    // two-byte threshold
         XCTAssertEqual(m.raw[0x02D], 450)
+        XCTAssertEqual(items.first { $0.code == "btOn" }?.text, "off")   // F-1.54: Bluetooth at power-on
+        _ = try await s.put(0x2D8, 1)                      // an id above 0xFF goes out as two bytes
+        XCTAssertEqual(m.raw[0x2D8], 1)
         do {
             _ = try await s.put(0x220, 3)
             XCTFail("trigger 3 accepted")

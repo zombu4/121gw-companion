@@ -76,3 +76,8 @@ What's new in 1.3.6:
 > A Module page for a meter whose old Bluetooth module runs the open module firmware: it shows the module's state,
 > changes its name and transmit power, and, with a meter firmware built for it, changes its speed, backs up its
 > firmware and installs or restores it through the meter. The page appears on the Meter page only for that module.
+
+What's new in 1.3.7:
+
+> The meter settings show "Bluetooth at power-on" (off or on) and change it, for meter firmware F-1.54 or newer: with
+> on, the meter switches Bluetooth on at every start; with off, the default, it starts with Bluetooth off.
