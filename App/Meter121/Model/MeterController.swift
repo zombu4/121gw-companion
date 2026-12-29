@@ -87,6 +87,7 @@ final class MeterController: ObservableObject {
     @Published var card = CardState()            // the SD card page (MeterController+Desk.swift)
     @Published var settings = SettingsState()    // the meter's SETUP settings
     @Published var diag = DiagState()            // the transfer diagnosis
+    @Published var clockTest = ClockTestState()  // the clock test (F-1.55 on, MeterController+ClockTest.swift)
     var cardCancel: (() -> Void)?
     @Published var modpage = ModulePageState()   // our module firmware's page (MeterController+Module.swift)
     var followSeen = false                       // FB 01 FA, the answer to key code 0xBD

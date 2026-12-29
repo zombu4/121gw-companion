@@ -62,6 +62,7 @@ public enum Feature: CaseIterable, Sendable {
     case meterAPI            // F-1.33: WHERE 0x1B, SHOW 0x1C, settings GET / PUT on every screen (ble/bfapi.s)
     case readStall           // F-1.39: STATUS 56, card read stalls ended with CMD12 (sd/diskio.s)
     case clamp               // F-1.35: setting 0x020 bits 7..5 (CLP), clamp code in status byte 13 (issue 39)
+    case clockTest           // F-1.55: the clock test 0x1D / 0x1E (rtc/clktest.s, IMP-77, issue 52)
 
     public var since: Version {
         switch self {
@@ -78,6 +79,7 @@ public enum Feature: CaseIterable, Sendable {
         case .userContinuity, .meterAPI: Version(1, 3, 3)
         case .clamp: Version(1, 3, 5)
         case .readStall: Version(1, 3, 9)
+        case .clockTest: Version(1, 5, 5)
         }
     }
 }

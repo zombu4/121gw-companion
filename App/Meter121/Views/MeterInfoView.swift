@@ -13,6 +13,7 @@ struct MeterInfoView: View {
     @State private var leaveError: String?
     @State private var reportURL: URL?
     @State private var reporting = false
+    @State private var clockNotice = false
 
     var firmwareText: String {
         switch meter.fwKind {
@@ -140,6 +141,22 @@ struct MeterInfoView: View {
             Text("One anonymised text file (versions, link details, last transfer, diagnosis, settings, events) to attach to a GitHub issue.")
                 .font(.caption).foregroundStyle(Bench.dim(scheme))
             Hairline()
+            Caption("Clock test")
+            HStack {
+                Button(meter.clockTest.running ? "Running…" : "Clock test") {
+                    clockNotice = true
+                    Task { await meter.clockTestRun() }
+                }
+                .benchButton()
+                .disabled(meter.clockTest.running || meter.lockReason != nil)
+                if let u = meter.clockTest.file, !meter.clockTest.running {
+                    ShareLink(item: u) { Label("Share", systemImage: "square.and.arrow.up") }.benchButton(accent: true)
+                }
+                Spacer()
+            }
+            Text("The meter times its clock chip for 60 seconds (firmware F-1.55 or newer). The result is one anonymised text file to attach to a GitHub issue.")
+                .font(.caption).foregroundStyle(Bench.dim(scheme))
+            Hairline()
             Caption("Events")
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(meter.events.suffix(60).reversed()) { e in
@@ -151,6 +168,40 @@ struct MeterInfoView: View {
                 }
             }
         }
+        .sheet(isPresented: $clockNotice) { ClockTestNotice(open: $clockNotice).environmentObject(meter) }
+    }
+}
+
+/// The clock test's notices: "leave it alone" while it runs, then the verdict and the log to share.
+struct ClockTestNotice: View {
+    @EnvironmentObject var meter: MeterController
+    @Binding var open: Bool
+
+    var body: some View {
+        let t = meter.clockTest
+        VStack(alignment: .leading, spacing: 14) {
+            Text(t.running ? "Clock test running" : "Clock test done").font(.headline)
+            if t.running {
+                Text("Leave the meter on and connected, and do not touch the meter or this app until it is done (up to 3 minutes).")
+                Text("\(t.steps) of 60 seconds timed, \(Int(t.elapsed)) s gone.").monospacedDigit()
+                ProgressView(value: Double(min(t.steps, ClockTest.steps)), total: Double(ClockTest.steps))
+            } else {
+                if let e = t.error { Text("The test did not finish: " + e) }
+                if !t.verdict.isEmpty { Text(t.verdict) }
+                ForEach(t.findings, id: \.self) { Text($0) }
+                if let u = t.file {
+                    Text("Share the log file and attach it to the GitHub issue.")
+                    ShareLink(item: u) { Label("Share log", systemImage: "square.and.arrow.up") }
+                }
+            }
+            HStack {
+                Spacer()
+                Button("OK") { open = false }.disabled(t.running)
+            }
+        }
+        .padding(24)
+        .interactiveDismissDisabled(t.running)
+        .presentationDetents([.medium, .large])
     }
 }
 
