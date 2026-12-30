@@ -86,3 +86,8 @@ What's new in 1.3.8:
 
 > A Clock test on the Meter page, for meter firmware F-1.55 or newer: the meter times its clock chip for 60 seconds
 > while you leave it alone, then the app shows whether the clock runs right and makes a log file to share.
+
+What's new in 1.3.9:
+
+> The meter settings show "Range while logging" (fixed or autorange) and change it, for meter firmware F-1.56 or newer:
+> with fixed, the default, a log keeps the range it starts on; with autorange the meter keeps ranging while it logs.
