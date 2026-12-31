@@ -27,6 +27,7 @@ struct Preferences: Codable, Equatable {
     var updateCheck = UpdateCheck.connect
     var csvFormat = "comma"                       // CSVFormat raw value
     var theme = Theme.system
+    var digits = DigitStyle.lcd                   // how the reading is drawn (setting "Reading")
     var extendedDiagnosis = false
     var offlineWindow = true
     var meter: UUID?                              // the meter last connected, searched first
@@ -51,6 +52,7 @@ struct Preferences: Codable, Equatable {
         updateCheck = (try? c.decode(UpdateCheck.self, forKey: .updateCheck)) ?? def.updateCheck
         csvFormat = (try? c.decode(String.self, forKey: .csvFormat)) ?? def.csvFormat
         theme = (try? c.decode(Theme.self, forKey: .theme)) ?? def.theme
+        digits = (try? c.decode(DigitStyle.self, forKey: .digits)) ?? def.digits
         extendedDiagnosis = (try? c.decode(Bool.self, forKey: .extendedDiagnosis)) ?? def.extendedDiagnosis
         offlineWindow = (try? c.decode(Bool.self, forKey: .offlineWindow)) ?? def.offlineWindow
         meter = try? c.decode(UUID.self, forKey: .meter)

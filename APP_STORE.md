@@ -91,3 +91,8 @@ What's new in 1.3.9:
 
 > The meter settings show "Range while logging" (fixed or autorange) and change it, for meter firmware F-1.56 or newer:
 > with fixed, the default, a log keeps the range it starts on; with autorange the meter keeps ranging while it logs.
+
+What's new in 1.3.10:
+
+> A new app setting, "Reading": LCD (the default, as before), Plain, or Plain with a slashed 0, for the main reading
+> and the small display. The small display now shows "off" in full and the colon of the meter's time.

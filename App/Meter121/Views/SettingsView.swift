@@ -1,5 +1,5 @@
-// SETTINGS: this app's own settings (the meter's SETUP settings are on the meter): CSV format, colours, time server
-// and clock on connect, extended diagnosis, the offline window, reset.
+// SETTINGS: this app's own settings (the meter's SETUP settings are on the meter): CSV format, colours, the style of
+// the reading, time server and clock on connect, extended diagnosis, the offline window, reset.
 
 import Meter121Kit
 import SwiftUI
@@ -25,6 +25,9 @@ struct SettingsView: View {
                     Text("Light").tag(Theme.light)
                 }
                 .pickerStyle(.segmented)
+                Picker("Reading", selection: $meter.prefs.digits) {
+                    ForEach(DigitStyle.allCases) { Text($0.label).tag($0) }
+                }
             }
             Section("Meter clock") {
                 TextField("Time server", text: $server)
