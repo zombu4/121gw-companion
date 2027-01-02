@@ -121,10 +121,10 @@ struct FirmwareSection: View {
         }()
         Text(label).font(.system(size: 14, weight: .semibold))
         if u.phase == .sending {
-            ProgressView(value: Double(u.done), total: Double(max(1, u.total))).tint(Bench.yellow)
+            ProgressView(value: Double(u.done), total: Double(max(1, u.total))).tint(Bench.accent(scheme))
             Text("\(u.done) of \(u.total) bytes").font(.caption).monospacedDigit().foregroundStyle(Bench.dim(scheme))
         } else {
-            ProgressView().tint(Bench.yellow)
+            ProgressView().tint(Bench.accent(scheme))
         }
         Text("Keep the phone near the meter and this app open until the update is done.").font(.caption).foregroundStyle(Bench.dim(scheme))
         Button("Cancel") { meter.cancelUpdate() }.benchButton()

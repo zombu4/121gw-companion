@@ -55,9 +55,9 @@ struct ModuleView: View {
                 Caption(page.op + "…")
                 Text(page.message).font(.footnote)
                 if page.total > 0 {
-                    ProgressView(value: Double(page.done), total: Double(page.total)).tint(Bench.yellow)
+                    ProgressView(value: Double(page.done), total: Double(page.total)).tint(Bench.accent(scheme))
                 } else {
-                    ProgressView().tint(Bench.yellow)
+                    ProgressView().tint(Bench.accent(scheme))
                 }
                 Text("Keep the phone near the meter and this app open until the step is done.")
                     .font(.caption).foregroundStyle(Bench.dim(scheme))

@@ -12,13 +12,13 @@ struct Meter121App: App {
                 .environmentObject(meter)
                 .environmentObject(meter.link)
                 .preferredColorScheme(meter.prefs.theme == .dark ? .dark : meter.prefs.theme == .light ? .light : nil)
-                .tint(Bench.yellow)
         }
     }
 }
 
 struct RootView: View {
     @EnvironmentObject var meter: MeterController
+    @Environment(\.colorScheme) private var scheme
     @State private var tab = 0
 
     var body: some View {
@@ -35,6 +35,7 @@ struct RootView: View {
         .overlay {
             if meter.offline && meter.prefs.offlineWindow { OfflineOverlay() }
         }
+        .tint(Bench.accent(scheme))      // here, inside preferredColorScheme, so it follows the shown theme
     }
 }
 
@@ -71,7 +72,7 @@ struct ConnectBar: View {
 
     var stateColor: Color {
         switch link.state {
-        case .connected: meter.stale && !meter.desk ? Bench.yellow.opacity(0.5) : Bench.yellow
+        case .connected: meter.stale && !meter.desk ? Bench.accent(scheme).opacity(0.5) : Bench.accent(scheme)
         case .scanning, .connecting: Bench.dim(scheme)
         case .lost: Bench.bad
         case .idle: Bench.hairline(scheme)

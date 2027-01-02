@@ -30,7 +30,7 @@ struct CardView: View {
             if meter.card.busy {
                 VStack(alignment: .leading, spacing: 4) {
                     Caption(meter.card.op + "…")
-                    ProgressView(value: meter.card.progress).tint(Bench.yellow)
+                    ProgressView(value: meter.card.progress).tint(Bench.accent(scheme))
                 }
             }
             if let e = meter.card.error { Text(e).font(.footnote).foregroundStyle(Bench.bad) }

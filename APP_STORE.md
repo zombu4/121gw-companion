@@ -96,3 +96,9 @@ What's new in 1.3.10:
 
 > A new app setting, "Reading": LCD (the default, as before), Plain, or Plain with a slashed 0, for the main reading
 > and the small display. The small display now shows "off" in full and the colon of the meter's time.
+
+What's new in 1.3.11:
+
+> A new app setting, "Reading colour": Auto (yellow in dark mode, near-black in light mode), ten colours, or your own
+> colour, kept for the dark and the light mode apart. In light mode the app's yellow text is a dark gold. The decimal
+> point is bigger, and a reading kept after the connection ends is dimmed evenly.

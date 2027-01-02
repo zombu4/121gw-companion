@@ -17,7 +17,7 @@ struct LiveView: View {
                     BenchPage(title: "Live", wideWidth: 1400) {
                         HStack(alignment: .top, spacing: 24) {
                             VStack(alignment: .leading, spacing: 16) {
-                                LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, digitHeight: 230, subHeight: 60, scale: 1.8)
+                                LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, colorDark: meter.prefs.readingColorDark, colorLight: meter.prefs.readingColorLight, digitHeight: 230, subHeight: 60, scale: 1.8)
                                 KeyPad(large: true)
                                 if let note = meter.link2Note { NoteText(text: note) }
                                 DerivedPanel()
@@ -33,7 +33,7 @@ struct LiveView: View {
                 } else {
                     // iPad in portrait: the display across the width, statistics and derived values side by side
                     BenchPage(title: "Live", wideWidth: 1000) {
-                        LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, digitHeight: 190, subHeight: 64, scale: 1.8)
+                        LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, colorDark: meter.prefs.readingColorDark, colorLight: meter.prefs.readingColorLight, digitHeight: 190, subHeight: 64, scale: 1.8)
                         if let note = meter.link2Note { NoteText(text: note) }
                         if g.size.width >= 1000 {
                             // the 13-inch iPads: statistics and derived values side by side
@@ -56,7 +56,7 @@ struct LiveView: View {
                 HStack(alignment: .top, spacing: 16) {
                     // the keys under the display, both above the floating tab bar on a 440 pt high screen
                     VStack(alignment: .leading, spacing: 12) {
-                        LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, digitHeight: 48, subHeight: 26)
+                        LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, colorDark: meter.prefs.readingColorDark, colorLight: meter.prefs.readingColorLight, digitHeight: 48, subHeight: 26)
                         KeyPad(compact: true)
                         if let note = meter.link2Note { NoteText(text: note) }
                     }
@@ -69,7 +69,7 @@ struct LiveView: View {
             }
         } else {
             BenchPage(title: "Live") {
-                LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits)
+                LCDPanel(reading: meter.reading, stale: meter.stale, desk: meter.desk, style: meter.prefs.digits, colorDark: meter.prefs.readingColorDark, colorLight: meter.prefs.readingColorLight)
                 if let note = meter.link2Note { NoteText(text: note) }
                 StatsPanel()
                 DerivedPanel()
@@ -85,7 +85,7 @@ struct NoteText: View {
     let text: String
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Rectangle().fill(Bench.yellow).frame(width: 2)
+            Rectangle().fill(Bench.accent(scheme)).frame(width: 2)
             Text(text).font(.footnote).foregroundStyle(Bench.dim(scheme))
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -98,12 +98,23 @@ struct LCDPanel: View {
     let stale: Bool
     let desk: Bool
     let style: DigitStyle                   // the app setting "Reading", for the main and the sub display
+    let colorDark: String                   // the app setting "Reading colour" of each theme, for the main reading and
+    let colorLight: String                  // the lit bargraph
     var digitHeight: CGFloat = 92           // the main digits at their largest; they shrink to the width they get
     var subHeight: CGFloat = 34             // the sub display's digits
     var scale: CGFloat = 1                  // the iPad layout: the symbols, units and bargraph larger
 
     static let symbolOrder = ["AC", "DC", "AUTO", "HOLD", "A-HOLD", "REL", "MIN", "MAX", "AVG", "PEAK", "MEM", "1kHz", "HV",
                               "APO", "BAT", "BT"]
+
+    private var readingColor: RGB {
+        ReadingColor.resolve(scheme == .dark ? colorDark : colorLight, dark: scheme == .dark)
+    }
+
+    // stale: one opaque colour toward the panel, so overlapping shapes (the slash on its zero) do not add up
+    private var digitColor: Color {
+        Color(stale ? ReadingColor.blend(readingColor, ReadingColor.panel(dark: scheme == .dark), 0.45) : readingColor)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -119,7 +130,7 @@ struct LCDPanel: View {
             symbols
             HStack(alignment: .bottom, spacing: 10) {
                 Spacer(minLength: 0)
-                SevenSegmentText(text: reading?.text ?? "-----", lit: stale ? Bench.yellow.opacity(0.45) : Bench.yellow, height: digitHeight,
+                SevenSegmentText(text: reading?.text ?? "-----", lit: digitColor, height: digitHeight,
                                  style: style)
                 Text(reading?.unit ?? "")
                     .font(.system(size: 30 * scale, weight: .semibold))
@@ -139,7 +150,7 @@ struct LCDPanel: View {
                     Text("—").foregroundStyle(Bench.dim(scheme))
                 }
             }
-            BarGraph(bar: reading?.bar, scale: scale)
+            BarGraph(bar: reading?.bar, lit: Color(readingColor), scale: scale)
         }
         .padding(14 * scale)
         .background(Bench.panel(scheme))
@@ -163,6 +174,7 @@ struct LCDPanel: View {
 struct BarGraph: View {
     @Environment(\.colorScheme) private var scheme
     let bar: Bargraph?
+    let lit: Color
     var scale: CGFloat = 1
 
     var body: some View {
@@ -177,7 +189,7 @@ struct BarGraph: View {
                 HStack(spacing: gap) {
                     ForEach(0..<n, id: \.self) { i in
                         Rectangle()
-                            .fill(b.shown && i < b.lit ? Bench.yellow : Bench.segmentOff(scheme))
+                            .fill(b.shown && i < b.lit ? lit : Bench.segmentOff(scheme))
                             .frame(width: max(1, w), height: i % 5 == 0 ? tall : short)
                     }
                 }

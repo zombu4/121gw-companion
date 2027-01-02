@@ -55,13 +55,15 @@ struct SevenSegmentText: View {
                 } else if cell.character != " " {
                     drawPlain(&ctx, cell.character, font: font, centre: centre, w: w, h: h)
                 }
-                let r = h * 0.06
                 if cell.point || style == .lcd {
-                    let dot = Path(ellipseIn: CGRect(x: x0 + w + h * 0.03 - r / 2, y: h - r * 1.4, width: r, height: r))
+                    // the point in the middle of the gap to the next cell, its bottom 0.024 h above the digits' bottom
+                    let p = h * 0.09
+                    let dot = Path(ellipseIn: CGRect(x: x0 + w + h * 0.06 - p / 2, y: h - h * 0.069 - p / 2, width: p, height: p))
                     ctx.fill(dot, with: .color(cell.point ? lit : off))
                 }
                 if cell.colon {
                     // two dots in the middle of the gap to the next cell, leaning with the LCD digits
+                    let r = h * 0.06
                     for y in [h / 3, h * 2 / 3] {
                         let lean = style == .lcd ? slant * (1 - y / h) : slant / 2
                         let x = x0 + w + h * 0.06 + lean

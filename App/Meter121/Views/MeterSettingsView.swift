@@ -69,7 +69,7 @@ struct SettingRow: View {
                         Button(shown(v)) { if v != item.value { set(v) } }
                     }
                 } label: {
-                    Text(item.text).font(.system(size: 14, weight: .semibold)).foregroundStyle(Bench.yellow)
+                    Text(item.text).font(.system(size: 14, weight: .semibold)).foregroundStyle(Bench.accent(scheme))
                 }
                 .disabled(!enabled)
             } else {

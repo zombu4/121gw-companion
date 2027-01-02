@@ -49,7 +49,7 @@ struct LogView: View {
                         .font(.footnote).foregroundStyle(Bench.dim(scheme))
                 }
             }
-            .tint(Bench.yellow)
+            .tint(Bench.accent(scheme))
             .disabled(meter.recording || meter.recordingClosing)
             trigger
             if !meter.voiceStatus.isEmpty {
@@ -57,7 +57,7 @@ struct LogView: View {
             }
             if meter.voiceListening {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "mic.fill").foregroundStyle(Bench.yellow)
+                    Image(systemName: "mic.fill").foregroundStyle(Bench.accent(scheme))
                     Text(meter.voiceHeard.isEmpty ? "Listening…" : "“\(meter.voiceHeard)”")
                         .font(.footnote).foregroundStyle(Bench.dim(scheme)).lineLimit(3)
                 }

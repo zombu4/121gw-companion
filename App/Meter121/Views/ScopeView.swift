@@ -100,7 +100,7 @@ struct TrendCanvas: View {
                         if pen { path.addLine(to: CGPoint(x: x, y: y)) } else { path.move(to: CGPoint(x: x, y: y)) }
                         pen = true
                     }
-                    ctx.stroke(path, with: .color(Bench.yellow), lineWidth: 1.5)
+                    ctx.stroke(path, with: .color(Bench.accent(scheme)), lineWidth: 1.5)
                     if let c = cursors?.wrappedValue {
                         for f in [c.0, c.1] {
                             let x = size.width * CGFloat(f)

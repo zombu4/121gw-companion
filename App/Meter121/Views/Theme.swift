@@ -1,15 +1,23 @@
-// "Bench instrument" (the companion's design, owner choice): matte black, the 121GW yellow as the only accent,
+// "Bench instrument" (the companion's design, owner choice): matte black, the 121GW yellow as the only accent (darkened
+// for text and lines on the light panels; the reading has its own colour setting),
 // hairlines instead of boxes, large tabular digits, an oscilloscope-style grid; no rounded cards, no shadows, no
 // decorative gradients; system fonts only.  Light and dark follow the SETTINGS choice.
 
+import Meter121Kit
 import SwiftUI
+
+extension Color {
+    init(_ c: RGB) { self.init(.sRGB, red: c.red, green: c.green, blue: c.blue) }
+}
 
 enum Bench {
     static let yellow = Color(red: 1.0, green: 0.80, blue: 0.0)
     static let yellowDim = Color(red: 1.0, green: 0.80, blue: 0.0).opacity(0.14)
 
     static func background(_ s: ColorScheme) -> Color { s == .dark ? Color(white: 0.055) : Color(white: 0.965) }
-    static func panel(_ s: ColorScheme) -> Color { s == .dark ? Color(white: 0.085) : Color.white }
+    static func panel(_ s: ColorScheme) -> Color { Color(ReadingColor.panel(dark: s == .dark)) }
+    /// Yellow as text, icon, line, tint or trace on the panels; fills behind black text use `yellow`.
+    static func accent(_ s: ColorScheme) -> Color { Color(ReadingColor.accent(dark: s == .dark)) }
     static func ink(_ s: ColorScheme) -> Color { s == .dark ? Color(white: 0.92) : Color(white: 0.08) }
     static func dim(_ s: ColorScheme) -> Color { s == .dark ? Color(white: 0.55) : Color(white: 0.42) }
     static func hairline(_ s: ColorScheme) -> Color { s == .dark ? Color(white: 0.20) : Color(white: 0.82) }
